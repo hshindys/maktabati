@@ -24,6 +24,7 @@
   let books = $state<Book[]>([]);
   let loading = $state(true);
   let saving = $state(false);
+  let formError = $state<string | null>(null);
   let loadError = $state<AppErrorDto | null>(null);
   let showReturned = $state(false);
   let bookId = $state("");
@@ -57,9 +58,19 @@
 
   async function submitLoan(): Promise<void> {
     if (saving) return;
-    if (bookId === "" || borrower.trim() === "" || !/^\d{4}-\d{2}-\d{2}$/.test(borrowedAt) ||
-        (dueDate !== "" && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate))) {
-      toast.error(t("lending.validation"));
+    formError = null;
+    if (
+      bookId === "" ||
+      borrower.trim() === "" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(borrowedAt) ||
+      (dueDate !== "" &&
+        (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || dueDate < borrowedAt))
+    ) {
+      formError =
+        dueDate !== "" && dueDate < borrowedAt
+          ? t("lending.dueBeforeBorrowed")
+          : t("lending.validation");
+      toast.error(formError);
       return;
     }
     const input: LoanInput = {
@@ -142,7 +153,17 @@
       {#if books.length === 0}
         <p class="text-[var(--fs-sm)] text-ink-3">{t("lending.noBooks")}</p>
       {:else}
-        <form class="grid gap-[var(--sp-3)] sm:grid-cols-2 lg:grid-cols-3" onsubmit={(event) => { event.preventDefault(); void submitLoan(); }}>
+        <form
+          novalidate
+          class="grid gap-[var(--sp-3)] sm:grid-cols-2 lg:grid-cols-3"
+          onsubmit={(event) => { event.preventDefault(); void submitLoan(); }}
+          oninput={() => (formError = null)}
+        >
+          {#if formError}
+            <p role="alert" class="text-[var(--fs-sm)] text-danger sm:col-span-2 lg:col-span-3">
+              {formError}
+            </p>
+          {/if}
           <label class="flex flex-col gap-1 text-[var(--fs-sm)] text-ink-2">
             {t("lending.book")}
             <select bind:value={bookId} class="h-9 rounded-[var(--r-md)] border border-border-2 bg-surface-0 px-3 text-ink-1">
@@ -169,7 +190,9 @@
             {t("lending.notes")}
             <input type="text" bind:value={notes} class="h-9 rounded-[var(--r-md)] border border-border-2 bg-surface-0 px-3 text-ink-1" />
           </label>
-          <div class="flex items-end"><Button type="submit" variant="primary" loading={saving}>{t("lending.save")}</Button></div>
+          <div class="flex items-end">
+            <Button type="submit" variant="primary" loading={saving}>{t("lending.save")}</Button>
+          </div>
         </form>
       {/if}
     </Card>

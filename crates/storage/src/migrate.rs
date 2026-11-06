@@ -38,7 +38,7 @@ pub fn embedded() -> Vec<MigrationFile> {
     // The trailing flag marks migrations that must be applied with `PRAGMA foreign_keys`
     // switched OFF (a table rebuild's `DROP TABLE` runs an implicit FK-checked DELETE;
     // 0003 rebuilds `books`, parent of fifteen child tables). See the file's header.
-    let files: [(&str, i64, &str, &'static str, bool); 4] = [
+    let files: [(&str, i64, &str, &'static str, bool); 5] = [
         ("init", 1, "init", crate::migrations::M0001_INIT, false),
         (
             "book_publisher",
@@ -59,6 +59,13 @@ pub fn embedded() -> Vec<MigrationFile> {
             4,
             "search_index",
             crate::migrations::M0004_SEARCH_INDEX,
+            false,
+        ),
+        (
+            "bilingual_quotes",
+            5,
+            "bilingual_quotes",
+            crate::migrations::M0005_BILINGUAL_QUOTES,
             false,
         ),
     ];
@@ -617,7 +624,7 @@ mod tests {
         .unwrap();
 
         let version = apply(&db, || Ok(())).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         db.read(|c| {
             // Rows survive column for column.

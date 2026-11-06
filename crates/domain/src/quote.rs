@@ -33,6 +33,10 @@ pub struct Quote {
     pub book_id: String,
     /// Passage as written.
     pub text: String,
+    /// Arabic text, when supplied separately.
+    pub text_ar: Option<String>,
+    /// English text, when supplied separately.
+    pub text_en: Option<String>,
     /// Normalized mirror (search + duplicate detection), same contract as `books.title_norm`.
     pub text_norm: String,
     /// The user's own annotation.
@@ -52,8 +56,12 @@ pub struct Quote {
 /// Input for creating or editing a [`Quote`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type, Default)]
 pub struct QuoteInput {
-    /// Passage (required).
+    /// Legacy combined passage; used when language-specific text is absent.
     pub text: String,
+    /// Arabic text, optional when English text is provided.
+    pub text_ar: Option<String>,
+    /// English text, optional when Arabic text is provided.
+    pub text_en: Option<String>,
     /// The user's annotation.
     pub note: Option<String>,
     /// Page in the copy.
@@ -73,11 +81,13 @@ impl Quote {
     /// * [`crate::DomainError::TooLong`] when the body, note or chapter exceed their caps.
     /// * [`crate::DomainError::OutOfRange`] when the page is not positive.
     pub fn new(book_id: impl Into<String>, input: QuoteInput, now_ms: i64) -> Result<Self> {
-        let (text, text_norm, note, page, chapter, color) = Self::prepare(input)?;
+        let (text, text_ar, text_en, text_norm, note, page, chapter, color) = Self::prepare(input)?;
         Ok(Self {
             id: new_id(),
             book_id: book_id.into(),
             text,
+            text_ar,
+            text_en,
             text_norm,
             note,
             page,
@@ -94,8 +104,10 @@ impl Quote {
     ///
     /// Same as [`Quote::new`].
     pub fn apply(&mut self, input: QuoteInput, now_ms: i64) -> Result<()> {
-        let (text, text_norm, note, page, chapter, color) = Self::prepare(input)?;
+        let (text, text_ar, text_en, text_norm, note, page, chapter, color) = Self::prepare(input)?;
         self.text = text;
+        self.text_ar = text_ar;
+        self.text_en = text_en;
         self.text_norm = text_norm;
         self.note = note;
         self.page = page;
@@ -111,15 +123,37 @@ impl Quote {
         input: QuoteInput,
     ) -> Result<(
         String,
+        Option<String>,
+        Option<String>,
         String,
         Option<String>,
         Option<i32>,
         Option<String>,
         QuoteColor,
     )> {
-        let text = input.text.trim().to_owned();
+        let text_ar = input
+            .text_ar
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_owned());
+        let text_en = input
+            .text_en
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_owned());
+        check_opt_len("text_ar", text_ar.as_deref(), limits::TEXT)?;
+        check_opt_len("text_en", text_en.as_deref(), limits::TEXT)?;
+        let text = match (&text_ar, &text_en) {
+            (Some(ar), Some(en)) => format!("{ar}\n\n{en}"),
+            (Some(ar), None) => ar.clone(),
+            (None, Some(en)) => en.clone(),
+            (None, None) => input.text.trim().to_owned(),
+        };
         check_required("text", &text)?;
-        check_len("text", &text, limits::TEXT)?;
+        let text_limit = if text_ar.is_none() && text_en.is_none() {
+            limits::TEXT
+        } else {
+            limits::TEXT * 2 + 2
+        };
+        check_len("text", &text, text_limit)?;
         // `check_opt_len` validates; the stored value is the trimmed, absent-when-blank one.
         let note = input
             .note
@@ -138,7 +172,9 @@ impl Quote {
         check_page("page", input.page)?;
         let text_norm = normalize(&text);
         let color = input.color.unwrap_or(QuoteColor::Yellow);
-        Ok((text, text_norm, note, input.page, chapter, color))
+        Ok((
+            text, text_ar, text_en, text_norm, note, input.page, chapter, color,
+        ))
     }
 }
 
@@ -162,6 +198,8 @@ mod tests {
         let q = Quote::new("b1", input(" « قال الشابي …» "), 10).unwrap();
         assert_eq!(q.book_id, "b1");
         assert_eq!(q.text, "« قال الشابي …»");
+        assert_eq!(q.text_ar, None);
+        assert_eq!(q.text_en, None);
         assert_eq!(q.color, QuoteColor::Yellow);
         assert_eq!(q.created_at, 10);
         assert_eq!(q.updated_at, 10);
@@ -205,11 +243,14 @@ mod tests {
                 chapter: Some("الفصل الأول".into()),
                 note: Some("ذهبي".into()),
                 color: Some(QuoteColor::Purple),
+                ..Default::default()
             },
             20,
         )
         .unwrap();
         assert_eq!(q.text, "new");
+        assert_eq!(q.text_ar, None);
+        assert_eq!(q.text_en, None);
         assert_eq!(q.text_norm, normalize("new"));
         assert_eq!(q.page, Some(42));
         assert_eq!(q.chapter.as_deref(), Some("الفصل الأول"));
@@ -217,6 +258,44 @@ mod tests {
         assert_eq!(q.color, QuoteColor::Purple);
         assert_eq!(q.created_at, 10);
         assert_eq!(q.updated_at, 20);
+    }
+
+    #[test]
+    fn stores_arabic_and_english_text_together() {
+        let quote = Quote::new(
+            "b1",
+            QuoteInput {
+                text: String::new(),
+                text_ar: Some("اقرأ".into()),
+                text_en: Some("Read".into()),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(quote.text, "اقرأ\n\nRead");
+        assert_eq!(quote.text_ar.as_deref(), Some("اقرأ"));
+        assert_eq!(quote.text_en.as_deref(), Some("Read"));
+        assert_eq!(quote.text_norm, normalize("اقرأ\n\nRead"));
+    }
+
+    #[test]
+    fn rejects_quote_without_any_language_text() {
+        let err = Quote::new(
+            "b1",
+            QuoteInput {
+                text: String::new(),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            DomainError::EmptyField {
+                field: "text".into()
+            }
+        );
     }
 
     #[test]

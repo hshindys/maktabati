@@ -17,3 +17,6 @@ pub const M0003_COVER_SOURCES: &str = include_str!("../migrations/0003_cover_sou
 
 /// `0004_search_index.sql` — Arabic-normalized search projections and FTS5 synchronization.
 pub const M0004_SEARCH_INDEX: &str = include_str!("../migrations/0004_search_index.sql");
+
+/// `0005_bilingual_quotes.sql` — optional Arabic and English quote text.
+pub const M0005_BILINGUAL_QUOTES: &str = include_str!("../migrations/0005_bilingual_quotes.sql");

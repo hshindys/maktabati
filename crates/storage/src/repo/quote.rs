@@ -15,7 +15,8 @@ use crate::Result;
 
 /// Every `quotes` column, in the order [`from_row`] reads them.
 const SELECT: &str =
-    "SELECT id, book_id, text, text_norm, note, page, chapter, color, created_at, updated_at FROM quotes";
+    "SELECT id, book_id, text, text_norm, note, page, chapter, color, created_at, updated_at, \
+            text_ar, text_en FROM quotes";
 
 /// Map one `quotes` row onto a [`Quote`].
 #[allow(clippy::too_many_lines)]
@@ -25,6 +26,8 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Quote> {
         id: row.get(0)?,
         book_id: row.get(1)?,
         text: row.get(2)?,
+        text_ar: row.get(10)?,
+        text_en: row.get(11)?,
         text_norm: row.get(3)?,
         note: row.get(4)?,
         page: row.get(5)?,
@@ -70,8 +73,8 @@ pub fn create(db: &Db, book_id: &str, input: QuoteInput) -> Result<Quote> {
         let quote = Quote::new(book_id, input, crate::conn::now_ms())?;
         conn.execute(
             "INSERT INTO quotes (id, book_id, text, text_norm, note, note_norm, page, chapter, color, \
-                                 source, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'manual', ?10, ?10)",
+                                 source, created_at, updated_at, text_ar, text_en)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'manual', ?10, ?10, ?11, ?12)",
             rusqlite::params![
                 quote.id,
                 quote.book_id,
@@ -83,6 +86,8 @@ pub fn create(db: &Db, book_id: &str, input: QuoteInput) -> Result<Quote> {
                 quote.chapter,
                 quote.color.as_str(),
                 quote.created_at,
+                quote.text_ar,
+                quote.text_en,
             ],
         )?;
         Ok(quote)
@@ -115,7 +120,7 @@ pub fn list_all(db: &Db) -> Result<Vec<QuoteWithBook>> {
     db.read(|conn| {
         let mut stmt = conn.prepare(
             "SELECT q.id, q.book_id, q.text, q.text_norm, q.note, q.page, q.chapter, q.color, \
-                    q.created_at, q.updated_at, b.title, a.name
+                    q.created_at, q.updated_at, b.title, a.name, q.text_ar, q.text_en
              FROM quotes q
              JOIN books b ON b.id = q.book_id
              LEFT JOIN book_authors ba ON ba.book_id = q.book_id AND ba.position = 0
@@ -127,6 +132,8 @@ pub fn list_all(db: &Db) -> Result<Vec<QuoteWithBook>> {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
                 text: row.get(2)?,
+                text_ar: row.get(12)?,
+                text_en: row.get(13)?,
                 text_norm: row.get(3)?,
                 note: row.get(4)?,
                 page: row.get(5)?,
@@ -175,7 +182,8 @@ pub fn update(db: &Db, id: &str, input: QuoteInput) -> Result<Quote> {
         quote.apply(input, crate::conn::now_ms())?;
         conn.execute(
             "UPDATE quotes SET text = ?2, text_norm = ?3, note = ?4, note_norm = ?5,
-                               page = ?6, chapter = ?7, color = ?8, updated_at = ?9
+                               page = ?6, chapter = ?7, color = ?8, updated_at = ?9,
+                               text_ar = ?10, text_en = ?11
              WHERE id = ?1",
             rusqlite::params![
                 quote.id,
@@ -187,6 +195,8 @@ pub fn update(db: &Db, id: &str, input: QuoteInput) -> Result<Quote> {
                 quote.chapter,
                 quote.color.as_str(),
                 quote.updated_at,
+                quote.text_ar,
+                quote.text_en,
             ],
         )?;
         Ok(quote)
@@ -257,12 +267,15 @@ mod tests {
                 page: Some(78),
                 chapter: Some("الفصل الثاني".into()),
                 color: Some(maktabati_domain::QuoteColor::Green),
+                ..Default::default()
             },
         )
         .unwrap();
 
         assert_eq!(created.book_id, book);
         assert_eq!(created.text, "من مروء الكرم");
+        assert_eq!(created.text_ar, None);
+        assert_eq!(created.text_en, None);
         assert_eq!(created.note.as_deref(), Some("صفحة ذهبية"));
         assert_eq!(created.page, Some(78));
         assert_eq!(created.chapter.as_deref(), Some("الفصل الثاني"));
@@ -272,6 +285,28 @@ mod tests {
         let list = list(&db, &book).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0], created);
+    }
+
+    #[test]
+    fn bilingual_quote_round_trips_through_both_quote_lists() {
+        let db = seeded_db();
+        let book = a_book(&db);
+        let created = create(
+            &db,
+            &book,
+            QuoteInput {
+                text: "اقرأ\n\nRead".into(),
+                text_ar: Some("اقرأ".into()),
+                text_en: Some("Read".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(created.text_ar.as_deref(), Some("اقرأ"));
+        assert_eq!(created.text_en.as_deref(), Some("Read"));
+        assert_eq!(list(&db, &book).unwrap()[0], created);
+        assert_eq!(list_all(&db).unwrap()[0].quote, created);
     }
 
     #[test]
