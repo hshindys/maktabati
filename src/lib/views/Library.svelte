@@ -144,8 +144,12 @@
         toast.error(t("toast.coverBulk.stopped", { done: num(r.fetched + r.missed) }));
       } else if (r.fetched > 0 && r.missed > 0) {
         toast.success(t("toast.coverBulk.doneWithMissed", { fetched: num(r.fetched), missed: num(r.missed) }));
+      } else if (r.fetched > 0 && r.failed > 0) {
+        toast.warning(t("toast.coverBulk.doneWithFailed", { fetched: num(r.fetched), failed: num(r.failed) }));
       } else if (r.fetched > 0) {
         toast.success(t("toast.coverBulk.done", { fetched: num(r.fetched) }));
+      } else if (r.failed > 0) {
+        toast.warning(t("toast.coverBulk.doneWithFailed", { fetched: num(r.fetched), failed: num(r.failed) }));
       } else if (r.missed > 0) {
         toast.warning(t("toast.coverBulk.noneFound", { missed: num(r.missed) }));
       }

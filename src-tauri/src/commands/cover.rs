@@ -460,11 +460,86 @@ pub(crate) async fn grab_internetarchive_search(
 /// [`AppErrorDto`](crate::error::AppErrorDto) with `cover.network` on a failing request or
 /// a cut-off body; the not-found redirect, a non-success status, or anything that is not
 /// an image is a miss.
+/// Prefer an explicit cover file from the item's metadata file list.
+///
+/// `/services/img/<identifier>` serves the item's representative image, which
+/// for scanned books is very often the title page rather than the jacket —
+/// users see an inner page where a cover should be. Items that carry a
+/// dedicated cover file (name contains "cover") expose the real jacket there;
+/// the largest such file wins. Any failure here degrades to the /services/img
+/// path in the caller, never to an error.
+async fn grab_internetarchive_cover_file(
+    client: &reqwest::Client,
+    base_url: &str,
+    identifier: &str,
+) -> Result<Option<CoverHit>, AppErrorDto> {
+    let response = match client
+        .get(format!("{base_url}/metadata/{identifier}"))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Err(cover_network(format!(
+                "Internet Archive metadata failed: {e}"
+            )))
+        }
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return Ok(None);
+    }
+    let payload: serde_json::Value = match response.json().await {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(cover_network(format!(
+                "Internet Archive metadata body was not JSON: {e}"
+            )))
+        }
+    };
+    let Some(files) = payload.pointer("/files").and_then(serde_json::Value::as_array) else {
+        return Ok(None);
+    };
+    let mut candidates: Vec<(String, u64)> = files
+        .iter()
+        .filter_map(|f| {
+            let name = f.get("name")?.as_str()?;
+            let lower = name.to_ascii_lowercase();
+            let is_image = lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".png")
+                || lower.ends_with(".webp");
+            if !lower.contains("cover") || !is_image {
+                return None;
+            }
+            let size: u64 = f
+                .get("size")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            Some((name.to_string(), size))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    for (name, _) in candidates {
+        let url = format!("{base_url}/download/{identifier}/{name}");
+        if let Some(hit) = download_cover_image(client, &url).await? {
+            return Ok(Some(hit));
+        }
+    }
+    Ok(None)
+}
+
 async fn download_internetarchive_item_image(
     client: &reqwest::Client,
     base_url: &str,
     identifier: &str,
 ) -> Result<Option<CoverHit>, AppErrorDto> {
+    // Explicit cover file first (see above); /services/img only as fallback.
+    if let Ok(Some(hit)) =
+        grab_internetarchive_cover_file(client, base_url, identifier).await
+    {
+        return Ok(Some(hit));
+    }
     let response = match client
         .get(format!("{base_url}/services/img/{identifier}"))
         .send()
@@ -745,8 +820,12 @@ pub(crate) async fn grab_search_cover(
 /// otherwise a title (+ first credited author) search.
 enum CoverLookup {
     /// Every ISBN form the book carries, deduped and in preference order (13-digit
-    /// first, the derived or stored 10-digit second) — providers are asked form by form.
-    Isbn(Vec<String>),
+    /// first, the derived or stored 10-digit second) — providers are asked form by
+    /// form, then the title search (with this author hint) takes over on a full miss.
+    Isbn {
+        candidates: Vec<String>,
+        author: Option<String>,
+    },
     /// Open Library search index, narrowed by the optional author name.
     Search(Option<String>),
 }
@@ -781,11 +860,11 @@ pub(crate) fn isbn_candidates(isbn13_raw: Option<&str>, isbn10_raw: Option<&str>
 
 /// Decide a book's cover lookup chain and run it to a hit.
 ///
-/// An ISBN — even junk-jacketed — is trusted when it cleans to 10/13 digits; anything
-/// else falls back to the title search with the first credited author as the hint, so
-/// an ISBN-less book is *askable* instead of permanently coverless. A provider miss on
-/// an ISBN book does **not** chain into the title search: the ISBN answer is the honest
-/// "this edition has no cover", and a title hit might be a different edition.
+/// An ISBN book asks its ISBN chain first; on a full miss it falls through to the
+/// title search with the first credited author as the hint — small-press editions
+/// (most Arabic ISBNs) often have no ISBN-keyed cover anywhere but are findable by
+/// title. The author narrowing (with a title-only retry inside the search chain)
+/// keeps the wrong-edition risk low, and a miss is still a miss.
 ///
 /// # Errors
 ///
@@ -796,25 +875,66 @@ async fn grab_book_cover(
     lookup: CoverLookup,
     title: &str,
 ) -> Result<Option<(Vec<u8>, &'static str, maktabati_domain::CoverSource)>, AppErrorDto> {
+    grab_book_cover_at(
+        client,
+        lookup,
+        title,
+        OPENLIBRARY_BASE,
+        OPENLIBRARY_API_BASE,
+        GOOGLEBOOKS_BASE,
+        AMAZON_BASE,
+        ARCHIVE_BASE,
+    )
+    .await
+}
+
+/// [`grab_book_cover`] with injected provider bases (wiremock tests).
+async fn grab_book_cover_at(
+    client: &reqwest::Client,
+    lookup: CoverLookup,
+    title: &str,
+    ol_covers_base: &str,
+    ol_api_base: &str,
+    googlebooks_base: &str,
+    amazon_base: &str,
+    archive_base: &str,
+) -> Result<Option<(Vec<u8>, &'static str, maktabati_domain::CoverSource)>, AppErrorDto> {
     match lookup {
-        CoverLookup::Isbn(candidates) => {
-            grab_cover(
+        CoverLookup::Isbn { candidates, author } => {
+            let hit = grab_cover(
                 client,
-                OPENLIBRARY_BASE,
-                GOOGLEBOOKS_BASE,
-                AMAZON_BASE,
-                ARCHIVE_BASE,
+                ol_covers_base,
+                googlebooks_base,
+                amazon_base,
+                archive_base,
                 &candidates,
             )
-            .await
+            .await?;
+            match hit {
+                Some(hit) => Ok(Some(hit)),
+                // ISBN chain missed everywhere: fall through to the title
+                // search (author-narrowed) instead of giving up.
+                None => {
+                    grab_search_cover(
+                        client,
+                        ol_api_base,
+                        ol_covers_base,
+                        googlebooks_base,
+                        archive_base,
+                        title,
+                        author.as_deref(),
+                    )
+                    .await
+                }
+            }
         }
         CoverLookup::Search(author) => {
             grab_search_cover(
                 client,
-                OPENLIBRARY_API_BASE,
-                OPENLIBRARY_BASE,
-                GOOGLEBOOKS_BASE,
-                ARCHIVE_BASE,
+                ol_api_base,
+                ol_covers_base,
+                googlebooks_base,
+                archive_base,
                 title,
                 author.as_deref(),
             )
@@ -852,15 +972,18 @@ pub async fn cover_fetch(state: State<'_, AppState>, book_id: String) -> CmdResu
     let got_id = book_id.clone();
     let book = blocking(Arc::clone(&db), move |db| repo::book::get(db, &got_id)).await?;
     let candidates = isbn_candidates(book.isbn13.as_deref(), book.isbn10.as_deref());
+    let lookup_id = book_id.clone();
+    let author = blocking(Arc::clone(&db), move |db| {
+        repo::book::first_author_name(db, &lookup_id)
+    })
+    .await?;
     let lookup = if candidates.is_empty() {
-        let id = book_id.clone();
-        let author = blocking(Arc::clone(&db), move |db| {
-            repo::book::first_author_name(db, &id)
-        })
-        .await?;
         CoverLookup::Search(author)
     } else {
-        CoverLookup::Isbn(candidates)
+        CoverLookup::Isbn {
+            candidates,
+            author,
+        }
     };
 
     let client =
@@ -892,6 +1015,8 @@ pub struct CoverBulkProgress {
     pub fetched: u32,
     /// Provider "no cover for this ISBN" so far — a miss, not a failure.
     pub missed: u32,
+    /// Transport failures so far (tolerated until five in a row stop the pass).
+    pub failed: u32,
 }
 
 /// The end-of-pass answer: counters over the *whole pass*, not one book.
@@ -901,6 +1026,8 @@ pub struct CoverBulkReport {
     pub fetched: u32,
     /// Books whose chain answered outright "no cover" — they stay coverless, honestly.
     pub missed: u32,
+    /// Books whose chain hit transport failures (tolerated until five in a row).
+    pub failed: u32,
     /// `Some(detail)` when the pass stopped early — a transport failure or a storage
     /// error. Counts above it cover the books processed *before* the stop; a re-pass
     /// simply continues from the head of the queue.
@@ -924,9 +1051,10 @@ pub struct CoverBulkReport {
 /// [`CoverBulkReport`] carries the whole-pass totals.
 ///
 /// Per-book policy matches `cover_fetch`: a provider **miss** is a handled book (the
-/// pass continues), a transport or storage failure stops the pass early and surfaces in
-/// `stopped` — silently continuing after an outage would mark every later book "no
-/// cover found" when the truth is "we could not ask".
+/// pass continues), a storage failure stops the pass early, and five **consecutive**
+/// transport failures stop it too (counted in `failed`) — one flaky request must not
+/// abort a long pass, but a real outage still surfaces in `stopped` instead of marking
+/// every later book "no cover found".
 ///
 /// # Errors
 ///
@@ -945,7 +1073,9 @@ pub async fn cover_fetch_missing(
         total: queued.len() as u32,
         fetched: 0,
         missed: 0,
+        failed: 0,
     };
+    let mut consecutive_errors = 0u32;
 
     let stopped = if queued.is_empty() {
         None
@@ -965,16 +1095,19 @@ pub async fn cover_fetch_missing(
             // pass.
             let lookup = {
                 let candidates = isbn_candidates(book.isbn13.as_deref(), book.isbn10.as_deref());
+                let id = book.id.clone();
+                let author = blocking(Arc::clone(&state.db), move |db| {
+                    repo::book::first_author_name(db, &id)
+                })
+                .await
+                .unwrap_or(None);
                 if candidates.is_empty() {
-                    let id = book.id.clone();
-                    let author = blocking(Arc::clone(&state.db), move |db| {
-                        repo::book::first_author_name(db, &id)
-                    })
-                    .await
-                    .unwrap_or(None);
                     CoverLookup::Search(author)
                 } else {
-                    CoverLookup::Isbn(candidates)
+                    CoverLookup::Isbn {
+                        candidates,
+                        author,
+                    }
                 }
             };
             match grab_book_cover(&client, lookup, &book.title).await {
@@ -987,7 +1120,10 @@ pub async fn cover_fetch_missing(
                     })
                     .await
                     {
-                        Ok(_) => report.fetched += 1,
+                        Ok(_) => {
+                            report.fetched += 1;
+                            consecutive_errors = 0;
+                        }
                         Err(e) => {
                             tracing::warn!(error = %e.message, "bulk cover fetch stopped (storage)");
                             stopped = Some(e.message);
@@ -995,11 +1131,19 @@ pub async fn cover_fetch_missing(
                         }
                     }
                 }
-                Ok(None) => report.missed += 1,
+                Ok(None) => {
+                    report.missed += 1;
+                    consecutive_errors = 0;
+                }
                 Err(e) => {
-                    tracing::warn!(error = %e.message, "bulk cover fetch stopped (network)");
-                    stopped = Some(e.message);
-                    break;
+                    report.failed += 1;
+                    consecutive_errors += 1;
+                    tracing::warn!(error = %e.message, consecutive = consecutive_errors, "bulk cover fetch book failed (network)");
+                    if consecutive_errors >= 5 {
+                        tracing::warn!(error = %e.message, "bulk cover fetch stopped (network)");
+                        stopped = Some(e.message);
+                        break;
+                    }
                 }
             }
             report.done += 1;
@@ -1020,6 +1164,7 @@ pub async fn cover_fetch_missing(
     Ok(CoverBulkReport {
         fetched: report.fetched,
         missed: report.missed,
+        failed: report.failed,
         stopped,
     })
 }
@@ -1030,8 +1175,8 @@ mod tests {
         grab_amazon_isbn, grab_cover, grab_googlebooks_isbn, grab_googlebooks_search,
         grab_internetarchive_isbn, grab_internetarchive_search, grab_openlibrary_isbn,
         grab_openlibrary_search, grab_search_cover, image_dims, image_ext_from, isbn13_to_isbn10,
-        isbn_candidates, quote_term, AMAZON_BASE, ARCHIVE_BASE, GOOGLEBOOKS_BASE,
-        OPENLIBRARY_API_BASE, OPENLIBRARY_BASE,
+        grab_book_cover_at, isbn_candidates, quote_term, CoverLookup, AMAZON_BASE, ARCHIVE_BASE,
+        GOOGLEBOOKS_BASE, OPENLIBRARY_API_BASE, OPENLIBRARY_BASE,
     };
     use crate::error::AppErrorDto;
     use maktabati_domain::CoverSource;
@@ -1954,5 +2099,115 @@ mod tests {
     fn quote_term_wraps_and_strips_quotes() {
         assert_eq!(quote_term("حديقة"), "\"حديقة\"");
         assert_eq!(quote_term("ab\"cd"), "\"abcd\"");
+    }
+
+    #[tokio::test]
+    async fn isbn_miss_falls_through_to_title_search() {
+        let ol = MockServer::start().await;
+        let ol_api = MockServer::start().await;
+        let gg = MockServer::start().await;
+        let amazon = MockServer::start().await;
+        let archive = MockServer::start().await;
+        let client = reqwest::Client::new();
+        // ISBN chain: Open Library 404s both forms, Google volumes empty,
+        // Amazon 404, Internet Archive search empty.
+        for digits in ["9781111000009", "1111000001"] {
+            ol.register(
+                Mock::given(method("GET"))
+                    .and(path(format!("/b/isbn/{digits}-L.jpg").as_str()))
+                    .respond_with(ResponseTemplate::new(404)),
+            )
+            .await;
+        }
+        gg.register(Mock::given(method("GET")).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
+        ))
+        .await;
+        amazon
+            .register(Mock::given(method("GET")).respond_with(ResponseTemplate::new(404)))
+            .await;
+        archive
+            .register(Mock::given(method("GET")).respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "response": { "numFound": 0, "docs": [] }
+                })),
+            ))
+            .await;
+        // Title search then answers with a cover on Open Library.
+        ol_api
+            .register(Mock::given(method("GET")).respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "docs": [{ "cover_i": 4242 }]
+                })),
+            ))
+            .await;
+        ol.register(
+            Mock::given(method("GET"))
+                .and(path("/b/id/4242-L.jpg"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(JPEG)),
+        )
+        .await;
+
+        let candidates = vec!["9781111000009".to_owned(), "1111000001".to_owned()];
+        let (bytes, ext, source) = grab_book_cover_at(
+            &client,
+            CoverLookup::Isbn {
+                candidates,
+                author: Some("كاتب".to_string()),
+            },
+            "عنوان تجريبي",
+            &ol.uri(),
+            &ol_api.uri(),
+            &gg.uri(),
+            &amazon.uri(),
+            &archive.uri(),
+        )
+        .await
+        .unwrap()
+        .expect("search fallthrough hit");
+        assert_eq!(ext, "jpg");
+        assert_eq!(source, CoverSource::OpenLibrary);
+        assert_eq!(bytes, JPEG);
+    }
+
+    #[tokio::test]
+    async fn archive_prefers_explicit_cover_file_over_item_image() {
+        let archive = MockServer::start().await;
+        let client = reqwest::Client::new();
+        archive
+            .register(
+                Mock::given(method("GET"))
+                    .and(path("/metadata/item1"))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                            "files": [
+                                { "name": "item_text.pdf", "size": "9999" },
+                                { "name": "item_cover.jpg", "size": "54321" },
+                                { "name": "item_thumb.jpg", "size": "999" }
+                            ]
+                        })),
+                    ),
+            )
+            .await;
+        archive
+            .register(
+                Mock::given(method("GET"))
+                    .and(path("/download/item1/item_cover.jpg"))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(JPEG)),
+            )
+            .await;
+        archive
+            .register(
+                Mock::given(method("GET"))
+                    .and(path("/services/img/item1"))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)),
+            )
+            .await;
+        let hit = super::download_internetarchive_item_image(&client, &archive.uri(), "item1")
+            .await
+            .unwrap()
+            .expect("cover file hit");
+        assert_eq!(hit.1, "jpg");
+        assert_eq!(hit.0, JPEG);
     }
 }

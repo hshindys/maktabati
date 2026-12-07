@@ -735,6 +735,7 @@ export const ar = {
   "toast.coverBulk.done": "تم جلب {fetched} غلافاً.",
   "toast.coverBulk.doneWithMissed": "تم جلب {fetched} غلافاً، و{missed} لم يُعثر عليها.",
   "toast.coverBulk.noneFound": "لم يُعثر على أي غلاف ضمن {missed} من الكتب على Open Library أو Google Books.",
+  "toast.coverBulk.doneWithFailed": "تم جلب {fetched} غلافاً، وفشل {failed} لأسباب شبكة — أعد المحاولة لاحقاً.",
   "toast.coverBulk.stopped": "توقّف جلب الأغلفة عند خطأ في الشبكة بعد معالجة {done} من الكتب.",
   "toast.statusUpdated": "تم تحديث حالة القراءة",
   "toast.pageUpdated": "تم تحديث الصفحة",

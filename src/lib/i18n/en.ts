@@ -735,6 +735,7 @@ export const en: Record<MessageKey, string> = {
   "toast.coverBulk.done": "Fetched {fetched} covers.",
   "toast.coverBulk.doneWithMissed": "Fetched {fetched} covers; {missed} had none online.",
   "toast.coverBulk.noneFound": "No cover was found online for any of the {missed} books.",
+  "toast.coverBulk.doneWithFailed": "Fetched {fetched} covers; {failed} failed on network errors — try again later.",
   "toast.coverBulk.stopped": "Cover fetching stopped at a network error after {done} books.",
   "toast.statusUpdated": "Reading status updated",
   "toast.pageUpdated": "Page updated",

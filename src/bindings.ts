@@ -284,9 +284,10 @@ Json[] |
 	 *  [`CoverBulkReport`] carries the whole-pass totals.
 	 * 
 	 *  Per-book policy matches `cover_fetch`: a provider **miss** is a handled book (the
-	 *  pass continues), a transport or storage failure stops the pass early and surfaces in
-	 *  `stopped` — silently continuing after an outage would mark every later book "no
-	 *  cover found" when the truth is "we could not ask".
+	 *  pass continues), a storage failure stops the pass early, and five **consecutive**
+	 *  transport failures stop it too (counted in `failed`) — one flaky request must not
+	 *  abort a long pass, but a real outage still surfaces in `stopped` instead of marking
+	 *  every later book "no cover found".
 	 * 
 	 *  # Errors
 	 * 
@@ -1392,6 +1393,8 @@ export type CoverBulkProgress = {
 	fetched: number,
 	/**  Provider "no cover for this ISBN" so far — a miss, not a failure. */
 	missed: number,
+	/**  Transport failures so far (tolerated until five in a row stop the pass). */
+	failed: number,
 };
 
 /**  The end-of-pass answer: counters over the *whole pass*, not one book. */
@@ -1400,6 +1403,8 @@ export type CoverBulkReport = {
 	fetched: number,
 	/**  Books whose chain answered outright "no cover" — they stay coverless, honestly. */
 	missed: number,
+	/**  Books whose chain hit transport failures (tolerated until five in a row). */
+	failed: number,
 	/**
 	 *  `Some(detail)` when the pass stopped early — a transport failure or a storage
 	 *  error. Counts above it cover the books processed *before* the stop; a re-pass
