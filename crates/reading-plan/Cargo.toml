@@ -1,0 +1,24 @@
+[package]
+name = "maktabati-reading-plan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Maktabati reading plan — optimal book selection via LP/MIP (good_lp + HiGHS)"
+
+[lints]
+workspace = true
+
+[dependencies]
+good_lp = { workspace = true }
+# `#[derive(Type)]` for the Tauri IPC surface (src-tauri re-exports the plan types).
+specta = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[[bin]]
+name = "maktabati-plan"
+path = "src/bin/plan.rs"

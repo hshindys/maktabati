@@ -157,6 +157,7 @@ macro_rules! commands {
             crate::commands::tracking::loan_create,
             crate::commands::tracking::loan_return,
             crate::commands::tracking::loan_delete,
+            crate::commands::reading_plan::reading_plan,
         ]
     };
 }

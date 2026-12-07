@@ -9,6 +9,7 @@ members = [
     "crates/notes",
     "crates/stats",
     "crates/backup",
+    "crates/reading-plan",
     "src-tauri",
 ]
 
@@ -88,6 +89,11 @@ tauri-plugin-log = "2"
 specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
 specta-typescript = "0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
+
+# --- optimization (reading plan) ---
+# LP/MIP solver front-end; the `highs` feature links the HiGHS C++ solver.
+# default-features = false so `default_solver` is HiGHS, not the default CoinCBC.
+good_lp = { version = "1", default-features = false, features = ["highs"] }
 
 # --- dev / test ---
 proptest = "1"

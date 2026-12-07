@@ -16,6 +16,7 @@ pub mod files;
 pub mod hermes;
 pub mod import;
 pub mod notes;
+pub mod reading_plan;
 pub mod quotes;
 pub mod search;
 pub mod tracking;

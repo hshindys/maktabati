@@ -940,6 +940,19 @@ Json[] |
 	loanCreate: (input: LoanInput) => typedError<Loan, AppErrorDto>(__TAURI_INVOKE("loan_create", { input })),
 	loanReturn: (id: string, returnedAt: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("loan_return", { id, returnedAt })),
 	loanDelete: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("loan_delete", { id })),
+	/**
+	 *  `pages_per_hour × hours_per_week × weeks`, in pages.
+	 *  Compute the optimal reading plan from the library's catalogue.
+	 * 
+	 *  The optimiser picks the books that maximise **total `rating`** within the
+	 *  reading budget `pages_per_hour × hours_per_week × weeks` (default 40 pp/h ×
+	 *  15 h/wk × 2 wks = 1200 pages). Only books with a page count and a status that
+	 *  is not yet finished are eligible.
+	 * 
+	 *  # Errors
+	 *  [`AppErrorDto`] when the database cannot be read, or the optimiser fails.
+	 */
+	readingPlan: () => typedError<ReadingPlan, AppErrorDto>(__TAURI_INVOKE("reading_plan")),
 };
 
 /* Types */
@@ -1308,6 +1321,14 @@ export type BookInput = {
 
 /**  Where a book record came from (used for provenance badges and import auditing). */
 export type BookSource = "manual" | "isbn" | "folder_scan" | "csv" | "goodreads" | "calibre" | "json";
+
+/**  A candidate book. */
+export type CandidateBook = {
+	id: string,
+	title: string,
+	pages: number,
+	priority: number,
+};
 
 /**  A node in the category tree. */
 export type Category = {
@@ -1927,6 +1948,16 @@ export type ReadingGoalInput = {
 	month: number | null,
 	target_books: number | null,
 	target_pages: number | null,
+};
+
+/**  The result of an optimisation run. */
+export type ReadingPlan = {
+	selected: CandidateBook[],
+	total_pages: number,
+	total_priority: number,
+	capacity_pages: number,
+	hours_per_week: number,
+	weeks: number,
 };
 
 export type ReadingSession = {
