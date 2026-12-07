@@ -66,6 +66,7 @@
     plum: "accent.plum",
     terracotta: "accent.terracotta",
     ocean: "accent.ocean",
+    blue: "accent.blue",
     gold: "accent.gold",
   } as const;
 
@@ -602,5 +603,6 @@
   [data-accent="plum"] { --swatch: #7a3b69; }
   [data-accent="terracotta"] { --swatch: #b4552f; }
   [data-accent="ocean"] { --swatch: #1f6a8a; }
+  [data-accent="blue"] { --swatch: #1f6fd6; }
   [data-accent="gold"] { --swatch: #8a6a1f; }
 </style>

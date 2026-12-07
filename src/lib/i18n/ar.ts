@@ -661,6 +661,8 @@ export const ar = {
   "accent.plum": "برقوقي",
   "accent.terracotta": "طيني",
   "accent.ocean": "محيطي",
+  "accent.blue": "أزرق",
+  "a11y.skipToContent": "تخطَّ إلى المحتوى",
   "accent.gold": "ذهبي",
 
   "health.title": "صحة المكتبة",

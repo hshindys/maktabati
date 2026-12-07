@@ -661,6 +661,8 @@ export const en: Record<MessageKey, string> = {
   "accent.plum": "Plum",
   "accent.terracotta": "Terracotta",
   "accent.ocean": "Ocean",
+  "accent.blue": "Blue",
+  "a11y.skipToContent": "Skip to content",
   "accent.gold": "Gold",
 
   "health.title": "Library health",

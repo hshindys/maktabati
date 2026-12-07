@@ -482,6 +482,18 @@ mod tests {
         .unwrap();
         assert_eq!(list_goals(&db).unwrap()[0].pages_read, 25);
         assert_eq!(list_goals(&db).unwrap()[0].books_completed, 1);
+        let monthly = save_goal(
+            &db,
+            ReadingGoalInput {
+                scope: "month".into(),
+                year: 2026,
+                month: Some(4),
+                target_books: None,
+                target_pages: Some(100),
+            },
+        )
+        .unwrap();
+        assert_eq!(monthly.pages_read, 25);
         let updated = save_goal(
             &db,
             ReadingGoalInput {

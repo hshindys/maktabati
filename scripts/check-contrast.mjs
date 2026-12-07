@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 const CSS = readFileSync(fileURLToPath(new URL("../src/app.css", import.meta.url)), "utf8");
 
 const THEMES = ["light", "dark", "sepia"];
-const ACCENTS = ["green", "indigo", "plum", "terracotta", "ocean", "gold"];
+const ACCENTS = ["green", "indigo", "plum", "terracotta", "ocean", "blue", "gold"];
 const MIN = 4.5;
 
 // ── parse top-level blocks ────────────────────────────────────────────────────
@@ -127,4 +127,4 @@ if (failures.length > 0) {
   for (const f of failures) console.error(`  ✗ ${f}`);
   process.exit(1);
 }
-console.log(`contrast: ok — ${checked} pairs >= ${MIN}:1 across 3 themes × 6 accents`);
+console.log(`contrast: ok — ${checked} pairs >= ${MIN}:1 across 3 themes × ${ACCENTS.length} accents`);

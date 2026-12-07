@@ -5,6 +5,7 @@
   import Toasts from "./lib/components/Toasts.svelte";
   import { route } from "./lib/router";
   import { openAddBook } from "./lib/wizard";
+  import { locale, translatorFor } from "./lib/i18n";
 
   import Dashboard from "./lib/views/Dashboard.svelte";
   import Gallery from "./lib/views/Gallery.svelte";
@@ -37,6 +38,7 @@
    */
 
   let currentPath = $derived($route.path);
+  let t = $derived(translatorFor($locale));
   let paletteOpen = $state(false);
 
   function onKeydown(e: KeyboardEvent) {
@@ -64,7 +66,8 @@
     <!-- `<main>` comes first in the DOM so it is the first thing a screen reader reaches,
          and in an RTL flex row the first child is the right-most one — so the rail lands on
          the left (the side the user asked for) while the content keeps its right-hand start. -->
-    <main class="min-w-0 flex-1 overflow-y-auto" id="main">
+    <a class="skip-link" href="#main">{t("a11y.skipToContent")}</a>
+    <main class="min-w-0 flex-1 overflow-y-auto" id="main" tabindex="-1">
       <!-- `key` forces a remount on route change so the enter animation replays; the
            transition itself is capped at 120 ms (docs/04-ux-design.md §5.5). -->
       {#key currentPath}
