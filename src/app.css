@@ -181,8 +181,8 @@
   --accent-soft-ink: #17526b;
 }
 [data-accent="blue"] {
-  --accent: #1f6fd6;
-  --accent-hover: #185cae;
+  --accent: #185cae;
+  --accent-hover: #144a8c;
   --accent-fg: #ffffff;
   --accent-soft: #e3eefc;
   --accent-soft-ink: #174f99;
@@ -303,8 +303,8 @@
 }
 
 [data-theme="sepia"][data-accent="blue"] {
-  --accent: #1c5fb8;
-  --accent-hover: #174f99;
+  --accent: #174f99;
+  --accent-hover: #123f7d;
 }
 [data-theme="dark"][data-accent="green"] {
   --accent: #639f80;
