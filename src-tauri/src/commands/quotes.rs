@@ -281,6 +281,100 @@ async fn fetch_wikisource_candidates(
     true
 }
 
+
+/// Parse Goodreads search-result HTML into candidates (pure, testable).
+/// Each result lives in a `quoteText` block; inner markup is stripped.
+fn parse_goodreads_quotes(html: &str, out: &mut Vec<QuoteCandidateDto>) {
+    let mut rest = html;
+    while let Some(idx) = rest.find("quoteText") {
+        rest = &rest[idx..];
+        let Some(start) = rest.find('>') else { break };
+        let seg = &rest[start + 1..];
+        let Some(end) = seg.find("</div>") else { break };
+        let text = strip_snippet_html(&seg[..end]);
+        push_candidate(out, text.trim(), "goodreads", "");
+        rest = &seg[end..];
+        if out.len() >= 12 {
+            break;
+        }
+    }
+}
+
+/// Fetch quote candidates from Goodreads search results for `query`.
+/// Returns whether the source answered at all (HTTP 200 + HTML read).
+async fn fetch_goodreads_candidates(
+    client: &reqwest::Client,
+    query: &str,
+    out: &mut Vec<QuoteCandidateDto>,
+) -> bool {
+    let response = match client
+        .get("https://www.goodreads.com/quotes/search")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
+        )
+        .query(&[("q", query)])
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => return false,
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(html) = response.text().await else {
+        return false;
+    };
+    parse_goodreads_quotes(&html, out);
+    true
+}
+
+/// Parse a Quotable `/quotes?author=` payload into candidates (pure).
+fn parse_quotable_quotes(payload: &serde_json::Value, out: &mut Vec<QuoteCandidateDto>) {
+    let Some(results) = payload.pointer("/results").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for item in results {
+        let Some(content) = item.get("content").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let author = item
+            .get("author")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        push_candidate(out, content, "quotable", author);
+        if out.len() >= 12 {
+            break;
+        }
+    }
+}
+
+/// Fetch candidates from the Quotable API by author name.
+/// Returns whether the source answered at all.
+async fn fetch_quotable_candidates(
+    client: &reqwest::Client,
+    author: &str,
+    out: &mut Vec<QuoteCandidateDto>,
+) -> bool {
+    let Ok(response) = client
+        .get("https://api.quotable.io/quotes")
+        .query(&[("author", author), ("limit", "5")])
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(payload) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    parse_quotable_quotes(&payload, out);
+    true
+}
+
 /// Fetch quote candidates for a book from Wikiquote and Wikisource
 /// (Arabic + English): author-narrowed queries first, title-only as the
 /// recall pass. Source transport failures are tolerated per source; an
@@ -332,6 +426,14 @@ pub async fn quote_fetch_candidates(
                 any_answered = true;
             }
         }
+        if fetch_goodreads_candidates(&client, query, &mut out).await {
+            any_answered = true;
+        }
+        if let Some(author_name) = author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            if fetch_quotable_candidates(&client, author_name, &mut out).await {
+                any_answered = true;
+            }
+        }
         if !out.is_empty() {
             break;
         }
@@ -342,4 +444,34 @@ pub async fn quote_fetch_candidates(
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod quote_sources_tests {
+    use super::{parse_goodreads_quotes, parse_quotable_quotes, QuoteCandidateDto};
+
+    #[test]
+    fn goodreads_parser_extracts_long_quotes_only() {
+        let html = r#"<div class="quoteText">&ldquo;This is a sufficiently long quotation used for testing purposes only.&rdquo;</div><div class="quoteText">short</div>"#;
+        let mut out: Vec<QuoteCandidateDto> = Vec::new();
+        parse_goodreads_quotes(html, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].source, "goodreads");
+        assert!(out[0].text.contains("sufficiently long quotation"));
+    }
+
+    #[test]
+    fn quotable_parser_maps_results() {
+        let payload = serde_json::json!({
+            "results": [
+                {"content": "A sufficiently long quotation for the quotable parser test case.", "author": "Some Author"},
+                {"content": "tiny", "author": "Some Author"}
+            ]
+        });
+        let mut out: Vec<QuoteCandidateDto> = Vec::new();
+        parse_quotable_quotes(&payload, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].source, "quotable");
+        assert_eq!(out[0].page_title, "Some Author");
+    }
 }
