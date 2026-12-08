@@ -1,6 +1,6 @@
 [package]
 name = "maktabati-app"
-version = "0.1.0-beta.2"
+version = "0.1.0-beta.3"
 edition = "2021"
 rust-version = "1.80"
 license = "MIT OR Apache-2.0"
@@ -29,6 +29,7 @@ maktabati-files = { workspace = true }
 maktabati-notes = { workspace = true }
 maktabati-stats = { workspace = true }
 maktabati-backup = { workspace = true }
+maktabati-reading-plan = { path = "../crates/reading-plan", version = "0.1.0-beta.3" }
 
 tauri = { workspace = true }
 tauri-plugin-dialog = { workspace = true }

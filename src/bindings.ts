@@ -284,9 +284,10 @@ Json[] |
 	 *  [`CoverBulkReport`] carries the whole-pass totals.
 	 * 
 	 *  Per-book policy matches `cover_fetch`: a provider **miss** is a handled book (the
-	 *  pass continues), a transport or storage failure stops the pass early and surfaces in
-	 *  `stopped` — silently continuing after an outage would mark every later book "no
-	 *  cover found" when the truth is "we could not ask".
+	 *  pass continues), a storage failure stops the pass early, and five **consecutive**
+	 *  transport failures stop it too (counted in `failed`) — one flaky request must not
+	 *  abort a long pass, but a real outage still surfaces in `stopped` instead of marking
+	 *  every later book "no cover found".
 	 * 
 	 *  # Errors
 	 * 
@@ -294,6 +295,18 @@ Json[] |
 	 *  failures are reported through `stopped`, not this result.
 	 */
 	coverFetchMissing: (onProgress: Channel<CoverBulkProgress>) => typedError<CoverBulkReport, AppErrorDto>(__TAURI_INVOKE("cover_fetch_missing", { onProgress })),
+	/**
+	 *  Re-check every Internet Archive-sourced cover with the full chain,
+	 *  representative item images excluded: `/services/img` for a scanned
+	 *  item is very often its title page, so an existing IA cover is only
+	 *  replaced by a strictly better hit (another provider, or an explicit
+	 *  IA cover file). Books with no better hit keep their current cover.
+	 * 
+	 *  Report counters follow the bulk pass: `fetched` = replaced,
+	 *  `missed` = kept as-is, `failed` = transport failures before the
+	 *  five-in-a-row stop.
+	 */
+	coverRefreshArchive: (onProgress: Channel<CoverBulkProgress>) => typedError<CoverBulkReport, AppErrorDto>(__TAURI_INVOKE("cover_refresh_archive", { onProgress })),
 	/**
 	 *  Clear the book's cover and delete its copied bytes.
 	 * 
@@ -940,6 +953,19 @@ Json[] |
 	loanCreate: (input: LoanInput) => typedError<Loan, AppErrorDto>(__TAURI_INVOKE("loan_create", { input })),
 	loanReturn: (id: string, returnedAt: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("loan_return", { id, returnedAt })),
 	loanDelete: (id: string) => typedError<null, AppErrorDto>(__TAURI_INVOKE("loan_delete", { id })),
+	/**
+	 *  `pages_per_hour × hours_per_week × weeks`, in pages.
+	 *  Compute the optimal reading plan from the library's catalogue.
+	 * 
+	 *  The optimiser picks the books that maximise **total `rating`** within the
+	 *  reading budget `pages_per_hour × hours_per_week × weeks` (default 40 pp/h ×
+	 *  15 h/wk × 2 wks = 1200 pages). Only books with a page count and a status that
+	 *  is not yet finished are eligible.
+	 * 
+	 *  # Errors
+	 *  [`AppErrorDto`] when the database cannot be read, or the optimiser fails.
+	 */
+	readingPlan: () => typedError<ReadingPlan, AppErrorDto>(__TAURI_INVOKE("reading_plan")),
 };
 
 /* Types */
@@ -1309,6 +1335,14 @@ export type BookInput = {
 /**  Where a book record came from (used for provenance badges and import auditing). */
 export type BookSource = "manual" | "isbn" | "folder_scan" | "csv" | "goodreads" | "calibre" | "json";
 
+/**  A candidate book. */
+export type CandidateBook = {
+	id: string,
+	title: string,
+	pages: number,
+	priority: number,
+};
+
 /**  A node in the category tree. */
 export type Category = {
 	/**  UUID v7. */
@@ -1371,6 +1405,8 @@ export type CoverBulkProgress = {
 	fetched: number,
 	/**  Provider "no cover for this ISBN" so far — a miss, not a failure. */
 	missed: number,
+	/**  Transport failures so far (tolerated until five in a row stop the pass). */
+	failed: number,
 };
 
 /**  The end-of-pass answer: counters over the *whole pass*, not one book. */
@@ -1379,6 +1415,8 @@ export type CoverBulkReport = {
 	fetched: number,
 	/**  Books whose chain answered outright "no cover" — they stay coverless, honestly. */
 	missed: number,
+	/**  Books whose chain hit transport failures (tolerated until five in a row). */
+	failed: number,
 	/**
 	 *  `Some(detail)` when the pass stopped early — a transport failure or a storage
 	 *  error. Counts above it cover the books processed *before* the stop; a re-pass
@@ -1927,6 +1965,16 @@ export type ReadingGoalInput = {
 	month: number | null,
 	target_books: number | null,
 	target_pages: number | null,
+};
+
+/**  The result of an optimisation run. */
+export type ReadingPlan = {
+	selected: CandidateBook[],
+	total_pages: number,
+	total_priority: number,
+	capacity_pages: number,
+	hours_per_week: number,
+	weeks: number,
 };
 
 export type ReadingSession = {

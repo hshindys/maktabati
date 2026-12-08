@@ -554,6 +554,10 @@ export const fetchCover = (bookId: string) => run((c) => c.coverFetch(bookId));
 export const fetchMissingCovers = (onProgress: Channel<import("@/bindings").CoverBulkProgress>) =>
   run((c) => c.coverFetchMissing(onProgress));
 
+/** Re-check every Internet Archive-sourced cover, replacing title-page images only with strictly better hits. */
+export const refreshArchiveCovers = (onProgress: Channel<import("@/bindings").CoverBulkProgress>) =>
+  run((c) => c.coverRefreshArchive(onProgress));
+
 /** Live progress shape of the bulk pass. */
 export type { CoverBulkProgress, CoverBulkReport } from "@/bindings";
 

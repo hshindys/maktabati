@@ -1,0 +1,13 @@
+{
+  "books": [
+    { "id": "b1", "title": "ممالك الظل", "pages": 420, "priority": 9 },
+    { "id": "b2", "title": "أصل الأنواع", "pages": 520, "priority": 8 },
+    { "id": "b3", "title": "البنية الفكرية", "pages": 260, "priority": 7 },
+    { "id": "b4", "title": "سحر الترتيب", "pages": 180, "priority": 6 },
+    { "id": "b5", "title": "في الحضنة", "pages": 350, "priority": 8 },
+    { "id": "b6", "title": "صوت الحيوان", "pages": 290, "priority": 5 }
+  ],
+  "pages_per_hour": 40,
+  "hours_per_week": 15,
+  "weeks": 2
+}
