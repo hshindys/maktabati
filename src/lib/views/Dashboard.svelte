@@ -97,7 +97,7 @@
 
   {#if loading}
     <!-- Skeletons, not spinners (docs/04-ux-design.md §5.5). -->
-    <div class="grid grid-cols-2 gap-[var(--sp-4)] lg:grid-cols-4">
+    <div class="grid auto-rows-fr grid-cols-2 gap-[var(--sp-4)] lg:grid-cols-4">
       {#each Array(4) as _, i (i)}
         <div class="h-[7.5rem] animate-pulse rounded-[var(--r-lg)] border border-border-1 bg-surface-2"></div>
       {/each}
@@ -169,7 +169,7 @@
     </div>
   {:else}
     <!-- KPI row -->
-    <div class="grid grid-cols-2 gap-[var(--sp-4)] lg:grid-cols-4">
+    <div class="grid auto-rows-fr grid-cols-2 gap-[var(--sp-4)] lg:grid-cols-4">
       <KpiCard
         label={t("dashboard.kpi.total")}
         value={num(summary.books)}
@@ -274,23 +274,23 @@
         <h2 class="mb-[var(--sp-4)] text-[var(--fs-md)] font-semibold">
           {t("dashboard.inYourLibrary")}
         </h2>
-        <dl class="grid grid-cols-2 gap-[var(--sp-4)]">
-          <div class="text-center">
+        <dl class="grid auto-rows-fr grid-cols-2 gap-[var(--sp-4)]">
+          <div class="flex h-full flex-col items-center justify-center text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.quotes")}</dt>
             <!-- The cell keeps the page direction so the number aligns under its label; the
                  digits are isolated inside it (docs/04 §7.5) rather than flipping the whole
                  cell to LTR, which slid every value to the opposite edge. -->
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.quotes)}</span></dd>
           </div>
-          <div class="text-center">
+          <div class="flex h-full flex-col items-center justify-center text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.notes")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.note_pages)}</span></dd>
           </div>
-          <div class="text-center">
+          <div class="flex h-full flex-col items-center justify-center text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.publishers")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.publishers)}</span></dd>
           </div>
-          <div class="text-center">
+          <div class="flex h-full flex-col items-center justify-center text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.shelves")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.shelves)}</span></dd>
           </div>

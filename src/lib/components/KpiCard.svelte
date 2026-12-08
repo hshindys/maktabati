@@ -32,14 +32,12 @@
 <div
   class="flex h-full min-w-0 flex-col items-center justify-center gap-[var(--sp-2)] rounded-[var(--r-lg)] border border-border-1 bg-surface-1 p-[var(--sp-5)] text-center"
 >
-  <div class="flex w-full items-center justify-between gap-[var(--sp-3)]">
-    <span class="truncate text-[var(--fs-sm)] text-ink-2">{label}</span>
-    {#if icon}
-      <span class="shrink-0 text-ink-3" aria-hidden="true">
-        {@render icon()}
-      </span>
-    {/if}
-  </div>
+  {#if icon}
+    <span class="shrink-0 text-ink-3" aria-hidden="true">
+      {@render icon()}
+    </span>
+  {/if}
+  <span class="max-w-full truncate text-[var(--fs-sm)] text-ink-2">{label}</span>
 
   <!-- Numbers are direction-agnostic: isolate so "1,284" never picks up RTL reordering. -->
   <span class="block w-full text-center tnum bidi-ltr text-[var(--fs-3xl)] font-semibold leading-none {TONES[tone]}">
