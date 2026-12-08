@@ -3,7 +3,7 @@
   import { Channel } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
 
-  import { listBooks, fetchMissingCovers } from "../api";
+  import { listBooks, fetchMissingCovers, refreshArchiveCovers } from "../api";
   import Button from "../components/Button.svelte";
   import Card from "../components/Card.svelte";
   import BookCover from "../components/BookCover.svelte";
@@ -126,6 +126,38 @@
   let coverBulkRunning = $state(false);
   let coverBulkProgress = $state<CoverBulkProgress | null>(null);
 
+  let coverRefreshRunning = $state(false);
+
+  async function runArchiveCoverRefresh(): Promise<void> {
+    coverRefreshRunning = true;
+    coverBulkProgress = null;
+    const channel = new Channel<CoverBulkProgress>();
+    channel.onmessage = (p) => (coverBulkProgress = p);
+    try {
+      const res = await refreshArchiveCovers(channel);
+      if (res.status !== "ok") {
+        toast.error(messageFor(res.error, t));
+        return;
+      }
+      const r = res.data;
+      if (r.stopped !== null) {
+        toast.error(t("toast.coverRefresh.stopped", { done: num(r.fetched + r.missed) }));
+      } else if (r.fetched > 0 && r.missed > 0) {
+        toast.success(t("toast.coverRefresh.doneWithKept", { refreshed: num(r.fetched), kept: num(r.missed) }));
+      } else if (r.fetched > 0 && r.failed > 0) {
+        toast.warning(t("toast.coverRefresh.doneWithFailed", { refreshed: num(r.fetched), failed: num(r.failed) }));
+      } else if (r.fetched > 0) {
+        toast.success(t("toast.coverRefresh.done", { refreshed: num(r.fetched) }));
+      } else {
+        toast.success(t("toast.coverRefresh.noneNeeded"));
+      }
+    } finally {
+      coverRefreshRunning = false;
+      coverBulkProgress = null;
+      await load();
+    }
+  }
+
   async function runBulkCoverFetch(): Promise<void> {
     coverBulkRunning = true;
     coverBulkProgress = null;
@@ -218,6 +250,11 @@
           {/if}
         </Button>
       {/if}
+
+      <Button size="sm" loading={coverRefreshRunning} disabled={coverBulkRunning} onclick={() => void runArchiveCoverRefresh()}>
+        <ImageDown class="size-4 no-mirror" strokeWidth={1.75} />
+        {t("library.covers.refreshArchive")}
+      </Button>
 
       <Button variant="primary" size="sm" onclick={openAddBook}>{t("common.add")}</Button>
     </div>

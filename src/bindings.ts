@@ -296,6 +296,18 @@ Json[] |
 	 */
 	coverFetchMissing: (onProgress: Channel<CoverBulkProgress>) => typedError<CoverBulkReport, AppErrorDto>(__TAURI_INVOKE("cover_fetch_missing", { onProgress })),
 	/**
+	 *  Re-check every Internet Archive-sourced cover with the full chain,
+	 *  representative item images excluded: `/services/img` for a scanned
+	 *  item is very often its title page, so an existing IA cover is only
+	 *  replaced by a strictly better hit (another provider, or an explicit
+	 *  IA cover file). Books with no better hit keep their current cover.
+	 * 
+	 *  Report counters follow the bulk pass: `fetched` = replaced,
+	 *  `missed` = kept as-is, `failed` = transport failures before the
+	 *  five-in-a-row stop.
+	 */
+	coverRefreshArchive: (onProgress: Channel<CoverBulkProgress>) => typedError<CoverBulkReport, AppErrorDto>(__TAURI_INVOKE("cover_refresh_archive", { onProgress })),
+	/**
 	 *  Clear the book's cover and delete its copied bytes.
 	 * 
 	 *  # Errors

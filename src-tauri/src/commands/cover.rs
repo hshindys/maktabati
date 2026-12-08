@@ -341,6 +341,7 @@ pub(crate) async fn grab_internetarchive_isbn(
     client: &reqwest::Client,
     base_url: &str,
     digits: &str,
+    allow_item_image: bool,
 ) -> Result<Option<CoverHit>, AppErrorDto> {
     let query = format!("(isbn:{digits}) AND mediatype:(texts)");
     let response = match client
@@ -380,7 +381,7 @@ pub(crate) async fn grab_internetarchive_isbn(
     else {
         return Ok(None);
     };
-    download_internetarchive_item_image(client, base_url, &identifier).await
+    download_internetarchive_item_image(client, base_url, &identifier, allow_item_image).await
 }
 
 /// Find the matching scanned item on the Internet Archive by title (+ optional
@@ -400,6 +401,7 @@ pub(crate) async fn grab_internetarchive_search(
     base_url: &str,
     title: &str,
     author: Option<&str>,
+    allow_item_image: bool,
 ) -> Result<Option<CoverHit>, AppErrorDto> {
     let title = title.trim();
     if title.is_empty() {
@@ -447,7 +449,7 @@ pub(crate) async fn grab_internetarchive_search(
     else {
         return Ok(None);
     };
-    download_internetarchive_item_image(client, base_url, &identifier).await
+    download_internetarchive_item_image(client, base_url, &identifier, allow_item_image).await
 }
 
 /// Download one Internet Archive item's image (`/services/img/<identifier>`).
@@ -533,12 +535,18 @@ async fn download_internetarchive_item_image(
     client: &reqwest::Client,
     base_url: &str,
     identifier: &str,
+    allow_item_image: bool,
 ) -> Result<Option<CoverHit>, AppErrorDto> {
-    // Explicit cover file first (see above); /services/img only as fallback.
+    // Explicit cover file first (see above); /services/img only as fallback,
+    // and only when the caller allows representative item images at all
+    // (the archive-refresh pass forbids them: they are usually title pages).
     if let Ok(Some(hit)) =
         grab_internetarchive_cover_file(client, base_url, identifier).await
     {
         return Ok(Some(hit));
+    }
+    if !allow_item_image {
+        return Ok(None);
     }
     let response = match client
         .get(format!("{base_url}/services/img/{identifier}"))
@@ -643,6 +651,7 @@ pub(crate) async fn grab_cover(
     amazon_base: &str,
     archive_base: &str,
     candidates: &[String],
+    allow_ia_item_image: bool,
 ) -> Result<Option<(Vec<u8>, &'static str, maktabati_domain::CoverSource)>, AppErrorDto> {
     // Open Library is keyed by either ISBN form, so every candidate gets asked there
     // before the chain moves on.
@@ -671,7 +680,9 @@ pub(crate) async fn grab_cover(
         }
     }
     for digits in candidates {
-        if let Some((bytes, ext)) = grab_internetarchive_isbn(client, archive_base, digits).await? {
+        if let Some((bytes, ext)) =
+            grab_internetarchive_isbn(client, archive_base, digits, allow_ia_item_image).await?
+        {
             return Ok(Some((
                 bytes,
                 ext,
@@ -777,6 +788,7 @@ pub(crate) async fn grab_search_cover(
     archive_base: &str,
     title: &str,
     author: Option<&str>,
+    allow_ia_item_image: bool,
 ) -> Result<Option<(Vec<u8>, &'static str, maktabati_domain::CoverSource)>, AppErrorDto> {
     // With the author first (precision), the title-only retry last (recall). No author
     // at all means the two passes would be identical, so it runs once.
@@ -803,8 +815,14 @@ pub(crate) async fn grab_search_cover(
                 maktabati_domain::CoverSource::GoogleBooks,
             )));
         }
-        if let Some((bytes, ext)) =
-            grab_internetarchive_search(client, archive_base, title, with_author).await?
+        if let Some((bytes, ext)) = grab_internetarchive_search(
+            client,
+            archive_base,
+            title,
+            with_author,
+            allow_ia_item_image,
+        )
+        .await?
         {
             return Ok(Some((
                 bytes,
@@ -884,6 +902,7 @@ async fn grab_book_cover(
         GOOGLEBOOKS_BASE,
         AMAZON_BASE,
         ARCHIVE_BASE,
+        true,
     )
     .await
 }
@@ -898,6 +917,7 @@ async fn grab_book_cover_at(
     googlebooks_base: &str,
     amazon_base: &str,
     archive_base: &str,
+    allow_ia_item_image: bool,
 ) -> Result<Option<(Vec<u8>, &'static str, maktabati_domain::CoverSource)>, AppErrorDto> {
     match lookup {
         CoverLookup::Isbn { candidates, author } => {
@@ -908,6 +928,7 @@ async fn grab_book_cover_at(
                 amazon_base,
                 archive_base,
                 &candidates,
+                allow_ia_item_image,
             )
             .await?;
             match hit {
@@ -923,6 +944,7 @@ async fn grab_book_cover_at(
                         archive_base,
                         title,
                         author.as_deref(),
+                        allow_ia_item_image,
                     )
                     .await
                 }
@@ -937,6 +959,7 @@ async fn grab_book_cover_at(
                 archive_base,
                 title,
                 author.as_deref(),
+                allow_ia_item_image,
             )
             .await
         }
@@ -1169,6 +1192,132 @@ pub async fn cover_fetch_missing(
     })
 }
 
+/// Re-check every Internet Archive-sourced cover with the full chain,
+/// representative item images excluded: `/services/img` for a scanned
+/// item is very often its title page, so an existing IA cover is only
+/// replaced by a strictly better hit (another provider, or an explicit
+/// IA cover file). Books with no better hit keep their current cover.
+///
+/// Report counters follow the bulk pass: `fetched` = replaced,
+/// `missed` = kept as-is, `failed` = transport failures before the
+/// five-in-a-row stop.
+#[specta::specta]
+#[tauri::command]
+pub async fn cover_refresh_archive(
+    state: State<'_, AppState>,
+    on_progress: tauri::ipc::Channel<CoverBulkProgress>,
+) -> CmdResult<CoverBulkReport> {
+    let db = Arc::clone(&state.db);
+    let queued = blocking(db, |db| {
+        repo::book::list(db).map(|books| {
+            books
+                .into_iter()
+                .filter(|b| {
+                    b.cover_source == Some(maktabati_domain::CoverSource::InternetArchive)
+                })
+                .collect::<Vec<_>>()
+        })
+    })
+    .await?;
+    let mut report = CoverBulkProgress {
+        done: 0,
+        total: queued.len() as u32,
+        fetched: 0,
+        missed: 0,
+        failed: 0,
+    };
+    let stopped = if queued.is_empty() {
+        None
+    } else {
+        let client = match client() {
+            Some(c) => c,
+            None => return Err(cover_network("could not build the HTTP client".to_owned())),
+        };
+        tracing::info!(total = report.total, "archive cover refresh starting");
+        let mut stopped: Option<String> = None;
+        let mut consecutive_errors = 0u32;
+        let count = queued.len();
+        for (i, book) in queued.into_iter().enumerate() {
+            let candidates = isbn_candidates(book.isbn13.as_deref(), book.isbn10.as_deref());
+            let id = book.id.clone();
+            let author = blocking(Arc::clone(&state.db), move |db| {
+                repo::book::first_author_name(db, &id)
+            })
+            .await
+            .unwrap_or(None);
+            let lookup = if candidates.is_empty() {
+                CoverLookup::Search(author)
+            } else {
+                CoverLookup::Isbn {
+                    candidates,
+                    author,
+                }
+            };
+            match grab_book_cover_at(
+                &client,
+                lookup,
+                &book.title,
+                OPENLIBRARY_BASE,
+                OPENLIBRARY_API_BASE,
+                GOOGLEBOOKS_BASE,
+                AMAZON_BASE,
+                ARCHIVE_BASE,
+                false,
+            )
+            .await
+            {
+                Ok(Some((bytes, ext, source))) => {
+                    let db = Arc::clone(&state.db);
+                    let data_dir = state.data_dir.clone();
+                    let id = book.id.clone();
+                    match blocking(db, move |db| {
+                        repo::book::set_cover_bytes(db, &data_dir, &id, &bytes, ext, source)
+                    })
+                    .await
+                    {
+                        Ok(_) => {
+                            report.fetched += 1;
+                            consecutive_errors = 0;
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e.message, "archive cover refresh stopped (storage)");
+                            stopped = Some(e.message);
+                            break;
+                        }
+                    }
+                }
+                Ok(None) => {
+                    report.missed += 1;
+                    consecutive_errors = 0;
+                }
+                Err(e) => {
+                    report.failed += 1;
+                    consecutive_errors += 1;
+                    tracing::warn!(error = %e.message, consecutive = consecutive_errors, "archive cover refresh book failed (network)");
+                    if consecutive_errors >= 5 {
+                        tracing::warn!(error = %e.message, "archive cover refresh stopped (network)");
+                        stopped = Some(e.message);
+                        break;
+                    }
+                }
+            }
+            report.done += 1;
+            let _ = on_progress.send(report.clone());
+            if i + 1 < count {
+                tokio::time::sleep(BULK_PAUSE).await;
+            }
+        }
+        stopped
+    };
+    tracing::info!(fetched = report.fetched, missed = report.missed, failed = report.failed, stopped = stopped.is_some(), "archive cover refresh finished");
+    Ok(CoverBulkReport {
+        fetched: report.fetched,
+        missed: report.missed,
+        failed: report.failed,
+        stopped,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1223,7 +1372,7 @@ mod tests {
         archive: &str,
         candidates: &[String],
     ) -> Result<Option<(Vec<u8>, &'static str, CoverSource)>, AppErrorDto> {
-        grab_cover(client, ol, gg, amazon, archive, candidates).await
+        grab_cover(client, ol, gg, amazon, archive, candidates, true).await
     }
 
     #[test]
@@ -1527,7 +1676,7 @@ mod tests {
                     .respond_with(ResponseTemplate::new(200).set_body_bytes(JPEG)),
             )
             .await;
-        let hit = grab_internetarchive_isbn(&client, &archive.uri(), "9780140328721")
+        let hit = grab_internetarchive_isbn(&client, &archive.uri(), "9780140328721", true)
             .await
             .unwrap()
             .expect("cover hit");
@@ -1551,7 +1700,7 @@ mod tests {
             )
             .await;
         assert!(
-            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000005")
+            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000005", true)
                 .await
                 .unwrap()
                 .is_none()
@@ -1593,7 +1742,7 @@ mod tests {
             )
             .await;
         assert!(
-            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000006")
+            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000006", true)
                 .await
                 .unwrap()
                 .is_none(),
@@ -1613,7 +1762,7 @@ mod tests {
             )
             .await;
         assert!(
-            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000007")
+            grab_internetarchive_isbn(&client, &archive.uri(), "9780000000007", true)
                 .await
                 .unwrap()
                 .is_none()
@@ -1649,7 +1798,7 @@ mod tests {
             )
             .await;
         let hit =
-            grab_internetarchive_search(&client, &archive.uri(), "مقدمة في الحضارة", Some("مؤلف"))
+            grab_internetarchive_search(&client, &archive.uri(), "مقدمة في الحضارة", Some("مؤلف"), true)
                 .await
                 .unwrap()
                 .expect("cover hit");
@@ -1847,6 +1996,7 @@ mod tests {
             &archive.uri(),
             "شرق",
             None,
+            true,
         )
         .await
         .unwrap()
@@ -1897,6 +2047,7 @@ mod tests {
             &archive.uri(),
             "غريب",
             None,
+            true,
         )
         .await
         .unwrap()
@@ -1993,6 +2144,7 @@ mod tests {
             &archive.uri(),
             "سؤال",
             Some("كاتب"),
+            true,
         )
         .await
         .unwrap()
@@ -2161,6 +2313,7 @@ mod tests {
             &gg.uri(),
             &amazon.uri(),
             &archive.uri(),
+            true,
         )
         .await
         .unwrap()
@@ -2203,11 +2356,45 @@ mod tests {
                     .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)),
             )
             .await;
-        let hit = super::download_internetarchive_item_image(&client, &archive.uri(), "item1")
+        let hit = super::download_internetarchive_item_image(&client, &archive.uri(), "item1", true)
             .await
             .unwrap()
             .expect("cover file hit");
         assert_eq!(hit.1, "jpg");
         assert_eq!(hit.0, JPEG);
+    }
+
+    #[tokio::test]
+    async fn archive_item_image_gate_blocks_services_when_disallowed() {
+        let archive = MockServer::start().await;
+        let client = reqwest::Client::new();
+        // Metadata with NO explicit cover file: only the representative
+        // item image remains — exactly the title-page trap.
+        archive.register(
+            Mock::given(method("GET"))
+                .and(path("/metadata/item1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "files": [{ "name": "item_text.pdf", "size": "9999" }]
+                }))),
+        ).await;
+        archive.register(
+            Mock::given(method("GET"))
+                .and(path("/services/img/item1"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)),
+        ).await;
+        // Disallowed: no explicit cover file → no hit at all.
+        assert!(
+            super::download_internetarchive_item_image(&client, &archive.uri(), "item1", false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // Allowed: the representative image is served.
+        let hit = super::download_internetarchive_item_image(&client, &archive.uri(), "item1", true)
+            .await
+            .unwrap()
+            .expect("item image hit");
+        assert_eq!(hit.1, "png");
+        assert_eq!(hit.0, PNG);
     }
 }

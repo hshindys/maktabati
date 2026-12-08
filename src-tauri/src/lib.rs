@@ -58,6 +58,7 @@ macro_rules! commands {
             crate::commands::cover::cover_fetch,
             // Bulk pass: fetch covers for every ISBN-bearing book that lacks one.
             crate::commands::cover::cover_fetch_missing,
+            crate::commands::cover::cover_refresh_archive,
             crate::commands::cover::cover_remove,
             crate::commands::cover::cover_url,
             // Hermes HTTP admin API: toggle + status for the Settings card.
@@ -474,6 +475,7 @@ mod tests {
             "cover_set",
             "cover_fetch",
             "cover_fetch_missing",
+            "cover_refresh_archive",
             "cover_remove",
             "cover_url",
             "hermes_start",
