@@ -373,6 +373,13 @@ Json[] |
 	 */
 	quoteListAll: () => typedError<QuoteWithBook[], AppErrorDto>(__TAURI_INVOKE("quote_list_all")),
 	/**
+	 *  Fetch quote candidates for a book from Wikiquote and Wikisource
+	 *  (Arabic + English): author-narrowed queries first, title-only as the
+	 *  recall pass. Source transport failures are tolerated per source; an
+	 *  error surfaces only when every source failed to answer.
+	 */
+	quoteFetchCandidates: (bookId: string) => typedError<QuoteCandidateDto[], AppErrorDto>(__TAURI_INVOKE("quote_fetch_candidates", { bookId })),
+	/**
 	 *  Edit a quote.
 	 * 
 	 *  # Errors
@@ -1407,6 +1414,8 @@ export type CoverBulkProgress = {
 	missed: number,
 	/**  Transport failures so far (tolerated until five in a row stop the pass). */
 	failed: number,
+	/**  Archive-refresh only: title-page covers cleared with no better hit. */
+	cleared: number,
 };
 
 /**  The end-of-pass answer: counters over the *whole pass*, not one book. */
@@ -1417,6 +1426,8 @@ export type CoverBulkReport = {
 	missed: number,
 	/**  Books whose chain hit transport failures (tolerated until five in a row). */
 	failed: number,
+	/**  Archive-refresh only: IA title-page covers cleared (no better hit). */
+	cleared: number,
 	/**
 	 *  `Some(detail)` when the pass stopped early — a transport failure or a storage
 	 *  error. Counts above it cover the books processed *before* the stop; a re-pass
@@ -1861,6 +1872,14 @@ export type Quote = {
 	created_at: number,
 	/**  Last edit timestamp, epoch ms UTC. */
 	updated_at: number,
+};
+
+/**  One quote candidate fetched from an external source for the editor. */
+export type QuoteCandidateDto = {
+	text: string,
+	/**  Provider + language, e.g. `wikiquote_ar`. */
+	source: string,
+	page_title: string,
 };
 
 /**  Highlight colour used by the reader and by quotes. */

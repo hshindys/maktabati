@@ -12,7 +12,7 @@ use maktabati_domain::{Quote, QuoteInput};
 use maktabati_storage::repo;
 
 use super::blocking;
-use crate::error::CmdResult;
+use crate::error::{AppErrorDto, CmdResult};
 use crate::state::AppState;
 
 /// Create a quote on a book.
@@ -85,4 +85,261 @@ pub async fn quote_update(
 pub async fn quote_delete(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let db = Arc::clone(&state.db);
     blocking(db, move |db| repo::quote::delete(db, &id)).await
+}
+
+/// One quote candidate fetched from an external source for the editor.
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+pub struct QuoteCandidateDto {
+    pub text: String,
+    /// Provider + language, e.g. `wikiquote_ar`.
+    pub source: String,
+    pub page_title: String,
+}
+
+fn quote_network(detail: String) -> AppErrorDto {
+    AppErrorDto::new("quote.network", detail).with_i18n_key("error.cover.network")
+}
+
+fn push_candidate(
+    out: &mut Vec<QuoteCandidateDto>,
+    text: &str,
+    source: &str,
+    page_title: &str,
+) {
+    let text: String = text.chars().take(1000).collect();
+    let key: String = text.chars().take(60).collect::<String>().to_lowercase();
+    if key.trim().len() < 40 {
+        return;
+    }
+    if out.iter().any(|c| {
+        c.text.chars().take(60).collect::<String>().to_lowercase() == key
+    }) {
+        return;
+    }
+    out.push(QuoteCandidateDto {
+        text: text.trim().to_string(),
+        source: source.to_string(),
+        page_title: page_title.to_string(),
+    });
+}
+
+/// Strip HTML tags and decode the common entities in a MediaWiki snippet.
+fn strip_snippet_html(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut chars = html.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '<' {
+            for skipped in chars.by_ref() {
+                if skipped == '>' {
+                    break;
+                }
+            }
+        } else if c == '&' {
+            let mut entity = String::new();
+            for e in chars.by_ref() {
+                if e == ';' {
+                    break;
+                }
+                entity.push(e);
+            }
+            match entity.as_str() {
+                "amp" => out.push('&'),
+                "lt" => out.push('<'),
+                "gt" => out.push('>'),
+                "quot" => out.push('"'),
+                "apos" => out.push('\''),
+                _ => {
+                    let decoded = entity
+                        .strip_prefix("#x")
+                        .and_then(|h| u32::from_str_radix(h, 16).ok())
+                        .or_else(|| {
+                            entity
+                                .strip_prefix('#')
+                                .and_then(|d| d.parse::<u32>().ok())
+                        })
+                        .and_then(char::from_u32);
+                    match decoded {
+                        Some(ch) => out.push(ch),
+                        None => {
+                            out.push('&');
+                            out.push_str(&entity);
+                            out.push(';');
+                        }
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Wikiquote extracts for a query (author or title): quotations are the
+/// plain-text lines of each matched page. Returns whether the source answered.
+async fn fetch_wikiquote_candidates(
+    client: &reqwest::Client,
+    lang: &str,
+    query: &str,
+    source: &str,
+    out: &mut Vec<QuoteCandidateDto>,
+) -> bool {
+    let Ok(response) = client
+        .get(format!("https://{lang}.wikiquote.org/w/api.php"))
+        .query(&[
+            ("action", "query"),
+            ("generator", "search"),
+            ("gsrsearch", query),
+            ("gsrlimit", "3"),
+            ("prop", "extracts"),
+            ("explaintext", "1"),
+            ("exlimit", "max"),
+            ("format", "json"),
+            ("formatversion", "2"),
+        ])
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(payload) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    let Some(pages) = payload.pointer("/query/pages").and_then(|p| p.as_object()) else {
+        return false;
+    };
+    let mut answered = false;
+    for page in pages.values() {
+        answered = true;
+        let title = page.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(extract) = page.get("extract").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        for line in extract.lines() {
+            let line = line.trim();
+            if line.chars().count() >= 40 && !line.starts_with('=') && line != title {
+                push_candidate(out, line, source, title);
+                if out.len() >= 12 {
+                    return true;
+                }
+            }
+        }
+    }
+    answered
+}
+
+/// Wikisource search snippets for a query. Returns whether the source answered.
+async fn fetch_wikisource_candidates(
+    client: &reqwest::Client,
+    lang: &str,
+    query: &str,
+    source: &str,
+    out: &mut Vec<QuoteCandidateDto>,
+) -> bool {
+    let Ok(response) = client
+        .get(format!("https://{lang}.wikisource.org/w/api.php"))
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", "3"),
+            ("srprop", "snippet"),
+            ("format", "json"),
+            ("formatversion", "2"),
+        ])
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(payload) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    let Some(hits) = payload
+        .pointer("/query/search")
+        .and_then(|v| v.as_array())
+    else {
+        return false;
+    };
+    for hit in hits {
+        let title = hit.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let Some(snippet) = hit.get("snippet").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let text = strip_snippet_html(snippet);
+        push_candidate(out, text.trim(), source, title);
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    true
+}
+
+/// Fetch quote candidates for a book from Wikiquote and Wikisource
+/// (Arabic + English): author-narrowed queries first, title-only as the
+/// recall pass. Source transport failures are tolerated per source; an
+/// error surfaces only when every source failed to answer.
+#[specta::specta]
+#[tauri::command]
+pub async fn quote_fetch_candidates(
+    state: State<'_, AppState>,
+    book_id: String,
+) -> CmdResult<Vec<QuoteCandidateDto>> {
+    let db = Arc::clone(&state.db);
+    let id = book_id.clone();
+    let book = blocking(db, move |db| repo::book::get(db, &id)).await?;
+    let db = Arc::clone(&state.db);
+    let id = book_id.clone();
+    let author = blocking(db, move |db| repo::book::first_author_name(db, &id))
+        .await
+        .unwrap_or(None);
+    let client = crate::commands::cover::client()
+        .ok_or_else(|| quote_network("could not build the HTTP client".to_string()))?;
+    let mut out: Vec<QuoteCandidateDto> = Vec::new();
+    let mut any_answered = false;
+    let queries: Vec<String> = match author.as_deref().map(str::trim) {
+        Some(a) if !a.is_empty() => vec![a.to_string(), book.title.clone()],
+        _ => vec![book.title.clone()],
+    };
+    for query in &queries {
+        for lang in ["ar", "en"] {
+            if fetch_wikiquote_candidates(
+                &client,
+                lang,
+                query,
+                &format!("wikiquote_{lang}"),
+                &mut out,
+            )
+            .await
+            {
+                any_answered = true;
+            }
+            if fetch_wikisource_candidates(
+                &client,
+                lang,
+                query,
+                &format!("wikisource_{lang}"),
+                &mut out,
+            )
+            .await
+            {
+                any_answered = true;
+            }
+        }
+        if !out.is_empty() {
+            break;
+        }
+    }
+    if out.is_empty() && !any_answered {
+        return Err(quote_network(
+            "every quote source failed to answer".to_string(),
+        ));
+    }
+    Ok(out)
 }

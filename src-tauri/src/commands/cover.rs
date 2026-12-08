@@ -99,12 +99,21 @@ const AMAZON_BASE: &str = "https://images-na.ssl-images-amazon.com";
 /// Base URL for the Internet Archive; overridden with wiremock in tests.
 const ARCHIVE_BASE: &str = "https://archive.org";
 
-fn client() -> Option<reqwest::Client> {
+pub(crate) fn client() -> Option<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent("maktabati/0.1 (+cover)")
         .timeout(Duration::from_secs(15))
         .build()
         .ok()
+}
+
+/// Optional Google Books API key from the environment. Without one the
+/// unauthenticated quota (shared per-IP) 429s quickly; a personal key
+/// raises it for this user with no code change.
+fn google_books_key() -> Option<String> {
+    std::env::var("GOOGLE_BOOKS_API_KEY")
+        .ok()
+        .filter(|k| !k.is_empty())
 }
 
 fn cover_network(detail: String) -> AppErrorDto {
@@ -337,17 +346,16 @@ pub(crate) async fn grab_amazon_isbn(
 /// [`AppErrorDto`](crate::error::AppErrorDto) with `cover.network` on a failing request
 /// or a non-JSON body. A miss is silently `Ok(None)`: the search bails out on a non-200
 /// response, a miss answer or a missing `identifier` field.
-pub(crate) async fn grab_internetarchive_isbn(
+/// Resolve the top Internet Archive text identifier for an advancedsearch query.
+pub(crate) async fn find_ia_identifier(
     client: &reqwest::Client,
     base_url: &str,
-    digits: &str,
-    allow_item_image: bool,
-) -> Result<Option<CoverHit>, AppErrorDto> {
-    let query = format!("(isbn:{digits}) AND mediatype:(texts)");
+    query: &str,
+) -> Result<Option<String>, AppErrorDto> {
     let response = match client
         .get(format!("{base_url}/advancedsearch.php"))
         .query(&[
-            ("q", query.as_str()),
+            ("q", query),
             ("fl[]", "identifier"),
             ("rows", "1"),
             ("sort[]", "downloads desc"),
@@ -374,11 +382,20 @@ pub(crate) async fn grab_internetarchive_isbn(
             )))
         }
     };
-    let Some(identifier) = payload
+    Ok(payload
         .pointer("/response/docs/0/identifier")
         .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
+        .map(str::to_owned))
+}
+
+pub(crate) async fn grab_internetarchive_isbn(
+    client: &reqwest::Client,
+    base_url: &str,
+    digits: &str,
+    allow_item_image: bool,
+) -> Result<Option<CoverHit>, AppErrorDto> {
+    let query = format!("(isbn:{digits}) AND mediatype:(texts)");
+    let Some(identifier) = find_ia_identifier(client, base_url, &query).await? else {
         return Ok(None);
     };
     download_internetarchive_item_image(client, base_url, &identifier, allow_item_image).await
@@ -412,44 +429,89 @@ pub(crate) async fn grab_internetarchive_search(
     if let Some(author) = author.filter(|name| !name.trim().is_empty()) {
         query.push_str(&format!(" AND creator:{}", quote_term(author.trim())));
     }
-    let response = match client
-        .get(format!("{base_url}/advancedsearch.php"))
-        .query(&[
-            ("q", query.as_str()),
-            ("fl[]", "identifier"),
-            ("rows", "1"),
-            ("sort[]", "downloads desc"),
-            ("output", "json"),
-        ])
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return Err(cover_network(format!(
-                "Internet Archive search failed: {e}"
-            )))
-        }
-    };
-    if response.status() != reqwest::StatusCode::OK {
-        return Ok(None);
-    }
-    let payload: serde_json::Value = match response.json().await {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(cover_network(format!(
-                "Internet Archive search body was not JSON: {e}"
-            )))
-        }
-    };
-    let Some(identifier) = payload
-        .pointer("/response/docs/0/identifier")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
+    let Some(identifier) = find_ia_identifier(client, base_url, &query).await? else {
         return Ok(None);
     };
     download_internetarchive_item_image(client, base_url, &identifier, allow_item_image).await
+}
+
+/// IA metadata files that look like a real cover image (name contains
+/// "cover"), largest first.
+fn ia_cover_file_candidates(files: &[serde_json::Value]) -> Vec<(String, u64)> {
+    let mut candidates: Vec<(String, u64)> = files
+        .iter()
+        .filter_map(|f| {
+            let name = f.get("name")?.as_str()?;
+            let lower = name.to_ascii_lowercase();
+            let is_image = lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".png")
+                || lower.ends_with(".webp");
+            if !lower.contains("cover") || !is_image {
+                return None;
+            }
+            let size: u64 = f
+                .get("size")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            Some((name.to_string(), size))
+        })
+        .collect();
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates
+}
+
+/// Does this IA item carry an explicit cover file in its metadata?
+async fn ia_metadata_has_cover_file(
+    client: &reqwest::Client,
+    base_url: &str,
+    identifier: &str,
+) -> bool {
+    let Ok(response) = client
+        .get(format!("{base_url}/metadata/{identifier}"))
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if response.status() != reqwest::StatusCode::OK {
+        return false;
+    }
+    let Ok(payload) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    let Some(files) = payload.pointer("/files").and_then(serde_json::Value::as_array) else {
+        return false;
+    };
+    !ia_cover_file_candidates(files).is_empty()
+}
+
+/// Resolve the IA item a book's cover would come from (ISBN first, then title).
+async fn ia_identifier_for_book(
+    client: &reqwest::Client,
+    base_url: &str,
+    title: &str,
+    isbn13: Option<&str>,
+    isbn10: Option<&str>,
+    author: Option<&str>,
+) -> Option<String> {
+    let candidates = isbn_candidates(isbn13, isbn10);
+    if let Some(first) = candidates.first() {
+        let query = format!("(isbn:{first}) AND mediatype:(texts)");
+        if let Ok(Some(id)) = find_ia_identifier(client, base_url, &query).await {
+            return Some(id);
+        }
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let mut query = format!("title:{} AND mediatype:(texts)", quote_term(title));
+    if let Some(author) = author.filter(|name| !name.trim().is_empty()) {
+        query.push_str(&format!(" AND creator:{}", quote_term(author.trim())));
+    }
+    find_ia_identifier(client, base_url, &query).await.ok().flatten()
 }
 
 /// Download one Internet Archive item's image (`/services/img/<identifier>`).
@@ -501,27 +563,7 @@ async fn grab_internetarchive_cover_file(
     let Some(files) = payload.pointer("/files").and_then(serde_json::Value::as_array) else {
         return Ok(None);
     };
-    let mut candidates: Vec<(String, u64)> = files
-        .iter()
-        .filter_map(|f| {
-            let name = f.get("name")?.as_str()?;
-            let lower = name.to_ascii_lowercase();
-            let is_image = lower.ends_with(".jpg")
-                || lower.ends_with(".jpeg")
-                || lower.ends_with(".png")
-                || lower.ends_with(".webp");
-            if !lower.contains("cover") || !is_image {
-                return None;
-            }
-            let size: u64 = f
-                .get("size")
-                .and_then(serde_json::Value::as_str)
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            Some((name.to_string(), size))
-        })
-        .collect();
-    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    let candidates = ia_cover_file_candidates(files);
     for (name, _) in candidates {
         let url = format!("{base_url}/download/{identifier}/{name}");
         if let Some(hit) = download_cover_image(client, &url).await? {
@@ -586,11 +628,13 @@ pub(crate) async fn grab_googlebooks_isbn(
     base_url: &str,
     isbn: &str,
 ) -> Result<Option<CoverHit>, AppErrorDto> {
-    let response = match client
+    let mut request = client
         .get(format!("{base_url}/books/v1/volumes"))
-        .query(&[("q", format!("isbn:{isbn}"))])
-        .send()
-        .await
+        .query(&[("q", format!("isbn:{isbn}"))]);
+    if let Some(key) = google_books_key() {
+        request = request.query(&[("key", key)]);
+    }
+    let response = match request.send().await
     {
         Ok(r) => r,
         Err(e) => return Err(cover_network(format!("Google Books lookup failed: {e}"))),
@@ -724,11 +768,13 @@ pub(crate) async fn grab_googlebooks_search(
     if let Some(author) = author.filter(|name| !name.trim().is_empty()) {
         query.push_str(&format!(" inauthor:{}", quote_term(author.trim())));
     }
-    let response = match client
+    let mut request = client
         .get(format!("{base_url}/books/v1/volumes"))
-        .query(&[("q", query)])
-        .send()
-        .await
+        .query(&[("q", query)]);
+    if let Some(key) = google_books_key() {
+        request = request.query(&[("key", key)]);
+    }
+    let response = match request.send().await
     {
         Ok(r) => r,
         Err(e) => return Err(cover_network(format!("Google Books search failed: {e}"))),
@@ -1040,6 +1086,8 @@ pub struct CoverBulkProgress {
     pub missed: u32,
     /// Transport failures so far (tolerated until five in a row stop the pass).
     pub failed: u32,
+    /// Archive-refresh only: title-page covers cleared with no better hit.
+    pub cleared: u32,
 }
 
 /// The end-of-pass answer: counters over the *whole pass*, not one book.
@@ -1051,6 +1099,8 @@ pub struct CoverBulkReport {
     pub missed: u32,
     /// Books whose chain hit transport failures (tolerated until five in a row).
     pub failed: u32,
+    /// Archive-refresh only: IA title-page covers cleared (no better hit).
+    pub cleared: u32,
     /// `Some(detail)` when the pass stopped early — a transport failure or a storage
     /// error. Counts above it cover the books processed *before* the stop; a re-pass
     /// simply continues from the head of the queue.
@@ -1097,6 +1147,7 @@ pub async fn cover_fetch_missing(
         fetched: 0,
         missed: 0,
         failed: 0,
+        cleared: 0,
     };
     let mut consecutive_errors = 0u32;
 
@@ -1188,6 +1239,7 @@ pub async fn cover_fetch_missing(
         fetched: report.fetched,
         missed: report.missed,
         failed: report.failed,
+        cleared: report.cleared,
         stopped,
     })
 }
@@ -1225,6 +1277,7 @@ pub async fn cover_refresh_archive(
         fetched: 0,
         missed: 0,
         failed: 0,
+        cleared: 0,
     };
     let stopped = if queued.is_empty() {
         None
@@ -1245,6 +1298,7 @@ pub async fn cover_refresh_archive(
             })
             .await
             .unwrap_or(None);
+            let author_for_clear = author.clone();
             let lookup = if candidates.is_empty() {
                 CoverLookup::Search(author)
             } else {
@@ -1287,8 +1341,42 @@ pub async fn cover_refresh_archive(
                     }
                 }
                 Ok(None) => {
-                    report.missed += 1;
                     consecutive_errors = 0;
+                    // No better hit anywhere (representative item images
+                    // excluded). If the IA item itself carries no explicit
+                    // cover file, the stored image is almost certainly its
+                    // title page — clear it so the generated placeholder
+                    // shows instead of a wrong inner page.
+                    let clear = match ia_identifier_for_book(
+                        &client,
+                        ARCHIVE_BASE,
+                        &book.title,
+                        book.isbn13.as_deref(),
+                        book.isbn10.as_deref(),
+                        author_for_clear.as_deref(),
+                    )
+                    .await
+                    {
+                        Some(identifier) => {
+                            !ia_metadata_has_cover_file(&client, ARCHIVE_BASE, &identifier).await
+                        }
+                        _ => false,
+                    };
+                    if clear {
+                        let db = Arc::clone(&state.db);
+                        let data_dir = state.data_dir.clone();
+                        let id = book.id.clone();
+                        match blocking(db, move |db| {
+                            repo::book::remove_cover(db, &data_dir, &id)
+                        })
+                        .await
+                        {
+                            Ok(_) => report.cleared += 1,
+                            Err(_) => report.missed += 1,
+                        }
+                    } else {
+                        report.missed += 1;
+                    }
                 }
                 Err(e) => {
                     report.failed += 1;
@@ -1314,6 +1402,7 @@ pub async fn cover_refresh_archive(
         fetched: report.fetched,
         missed: report.missed,
         failed: report.failed,
+        cleared: report.cleared,
         stopped,
     })
 }
@@ -2396,5 +2485,24 @@ mod tests {
             .expect("item image hit");
         assert_eq!(hit.1, "png");
         assert_eq!(hit.0, PNG);
+    }
+
+    #[test]
+    fn ia_cover_candidates_prefer_explicit_cover_files_largest_first() {
+        let files = vec![
+            serde_json::json!({"name": "item_text.pdf", "size": "9999"}),
+            serde_json::json!({"name": "item_cover.jpg", "size": "100"}),
+            serde_json::json!({"name": "item_COVER.png", "size": "5000"}),
+            serde_json::json!({"name": "item_thumb.jpg", "size": "7000"}),
+        ];
+        let got = super::ia_cover_file_candidates(&files);
+        assert_eq!(
+            got,
+            vec![
+                ("item_COVER.png".to_string(), 5000),
+                ("item_cover.jpg".to_string(), 100),
+            ]
+        );
+        assert!(super::ia_cover_file_candidates(&[]).is_empty());
     }
 }

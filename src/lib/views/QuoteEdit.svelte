@@ -6,8 +6,8 @@
   import Modal from "../components/Modal.svelte";
   import { locale, translatorFor } from "../i18n";
   import { messageFor } from "../errors";
-  import { bookHits, createQuote, searchLibrary, updateQuote } from "../api";
-  import type { AppErrorDto, Quote, QuoteColor, QuoteInput, SearchResult } from "@/bindings";
+  import { bookHits, createQuote, fetchQuoteCandidates, searchLibrary, updateQuote } from "../api";
+  import type { AppErrorDto, Quote, QuoteCandidateDto, QuoteColor, QuoteInput, SearchResult } from "@/bindings";
 
   /**
    * Quote form — add or edit one passage (الاقتباس).
@@ -140,6 +140,31 @@
   function clearBook(): void {
     pickedBook = null;
     bookIndex = 0;
+  }
+
+  let quoteCandidates = $state<QuoteCandidateDto[]>([]);
+  let fetchingQuotes = $state(false);
+
+  async function fetchCandidates(): Promise<void> {
+    const targetId = pickedBook?.id ?? bookId;
+    if (!targetId || fetchingQuotes) return;
+    fetchingQuotes = true;
+    try {
+      const res = await fetchQuoteCandidates(targetId);
+      if (res.status !== "ok") {
+        error = `${t("quote.fetch.failed")} ${messageFor(res.error, t)}`;
+        return;
+      }
+      quoteCandidates = res.data;
+      if (quoteCandidates.length === 0) error = t("quote.fetch.empty");
+    } finally {
+      fetchingQuotes = false;
+    }
+  }
+
+  function insertCandidate(cand: QuoteCandidateDto): void {
+    if (cand.source.endsWith("_ar")) textAr = cand.text;
+    else textEn = cand.text;
   }
 
   async function searchWikisource(language: "ar" | "en"): Promise<void> {
@@ -301,6 +326,29 @@
     {/if}
 
     <p class="text-[var(--fs-sm)] text-ink-3" dir="auto">{t("quote.lookup.rights")}</p>
+
+    <div class="quote-fetch">
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={fetchingQuotes || !pickedBook}
+        onclick={() => void fetchCandidates()}
+      >
+        {fetchingQuotes ? t("quote.fetch.fetching") : t("quote.fetch.button")}
+      </Button>
+      {#if quoteCandidates.length > 0}
+        <ul class="quote-candidates">
+          {#each quoteCandidates as cand, i (i)}
+            <li>
+              <button type="button" class="candidate" onclick={() => insertCandidate(cand)}>
+                <span class="candidate-text" dir="auto">{cand.text}</span>
+                <span class="candidate-source">{cand.source} · {cand.page_title}</span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
 
     <Field label={t("quote.text.ar")} for="quote-text-ar" hint={t("quote.text.hint")}>
       <textarea

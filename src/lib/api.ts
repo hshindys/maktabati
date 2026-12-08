@@ -558,6 +558,10 @@ export const fetchMissingCovers = (onProgress: Channel<import("@/bindings").Cove
 export const refreshArchiveCovers = (onProgress: Channel<import("@/bindings").CoverBulkProgress>) =>
   run((c) => c.coverRefreshArchive(onProgress));
 
+/** Fetch quote candidates for a book from Wikiquote + Wikisource (ar/en). */
+export const fetchQuoteCandidates = (bookId: string) =>
+  run((c) => c.quoteFetchCandidates(bookId));
+
 /** Live progress shape of the bulk pass. */
 export type { CoverBulkProgress, CoverBulkReport } from "@/bindings";
 

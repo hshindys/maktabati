@@ -275,22 +275,22 @@
           {t("dashboard.inYourLibrary")}
         </h2>
         <dl class="grid grid-cols-2 gap-[var(--sp-4)]">
-          <div>
+          <div class="text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.quotes")}</dt>
             <!-- The cell keeps the page direction so the number aligns under its label; the
                  digits are isolated inside it (docs/04 §7.5) rather than flipping the whole
                  cell to LTR, which slid every value to the opposite edge. -->
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.quotes)}</span></dd>
           </div>
-          <div>
+          <div class="text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.notes")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.note_pages)}</span></dd>
           </div>
-          <div>
+          <div class="text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.publishers")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.publishers)}</span></dd>
           </div>
-          <div>
+          <div class="text-center">
             <dt class="text-[var(--fs-sm)] text-ink-3">{t("nav.shelves")}</dt>
             <dd class="tnum text-[var(--fs-xl)] font-semibold"><span class="bidi-ltr">{num(summary.shelves)}</span></dd>
           </div>

@@ -146,8 +146,12 @@
         toast.success(t("toast.coverRefresh.doneWithKept", { refreshed: num(r.fetched), kept: num(r.missed) }));
       } else if (r.fetched > 0 && r.failed > 0) {
         toast.warning(t("toast.coverRefresh.doneWithFailed", { refreshed: num(r.fetched), failed: num(r.failed) }));
+      } else if (r.fetched > 0 && r.cleared > 0) {
+        toast.success(t("toast.coverRefresh.doneWithCleared", { refreshed: num(r.fetched), cleared: num(r.cleared) }));
       } else if (r.fetched > 0) {
         toast.success(t("toast.coverRefresh.done", { refreshed: num(r.fetched) }));
+      } else if (r.cleared > 0) {
+        toast.warning(t("toast.coverRefresh.clearedOnly", { cleared: num(r.cleared) }));
       } else {
         toast.success(t("toast.coverRefresh.noneNeeded"));
       }
