@@ -19,9 +19,9 @@ export type Locale = "ar" | "en";
 export type ThemeChoice = "light" | "dark" | "sepia" | "system";
 
 /** Accent presets — docs/04-ux-design.md §5.1. */
-export type Accent = "green" | "indigo" | "plum" | "terracotta" | "ocean" | "gold";
+export type Accent = "green" | "indigo" | "plum" | "terracotta" | "ocean" | "blue" | "gold";
 
-export const ACCENTS: Accent[] = ["green", "indigo", "plum", "terracotta", "ocean", "gold"];
+export const ACCENTS: Accent[] = ["green", "indigo", "plum", "terracotta", "ocean", "blue", "gold"];
 export const LOCALES: Locale[] = ["ar", "en"];
 export const THEME_CHOICES: ThemeChoice[] = ["light", "dark", "sepia", "system"];
 

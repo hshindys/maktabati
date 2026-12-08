@@ -1360,9 +1360,23 @@
                 <li class="rounded-[var(--r-md)] border border-border-1 bg-surface-1 p-[var(--sp-3)]">
                   <span class="flex items-start gap-[var(--sp-2)]">
                     <span class="mt-1.5 size-2.5 shrink-0 rounded-full {COLOR_CLASS[row.color]}" aria-hidden="true"></span>
-                    <blockquote class="bidi-auto min-w-0 flex-1 text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
-                      {row.text}
-                    </blockquote>
+                    <span class="flex min-w-0 flex-1 flex-col gap-1">
+                      {#if row.text_ar}
+                        <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                          {row.text_ar}
+                        </blockquote>
+                      {/if}
+                      {#if row.text_en}
+                        <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                          {row.text_en}
+                        </blockquote>
+                      {/if}
+                      {#if row.text_ar === null && row.text_en === null}
+                        <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                          {row.text}
+                        </blockquote>
+                      {/if}
+                    </span>
                   </span>
                   <span class="mt-[var(--sp-2)] flex flex-wrap items-center gap-[var(--sp-2)] text-[var(--fs-sm)] text-ink-3">
                     {#if row.page !== null}
@@ -1533,6 +1547,7 @@
 <QuoteEdit
   open={quoteEditorOpen}
   bookId={id}
+  bookTitle={detail?.book.title ?? null}
   quote={quotesEditing}
   onclose={() => (quoteEditorOpen = false)}
   onsaved={() => {

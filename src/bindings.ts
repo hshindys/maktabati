@@ -1805,6 +1805,10 @@ export type Quote = {
 	book_id: string,
 	/**  Passage as written. */
 	text: string,
+	/**  Arabic text, when supplied separately. */
+	text_ar: string | null,
+	/**  English text, when supplied separately. */
+	text_en: string | null,
 	/**  Normalized mirror (search + duplicate detection), same contract as `books.title_norm`. */
 	text_norm: string,
 	/**  The user's own annotation. */
@@ -1826,8 +1830,12 @@ export type QuoteColor = "yellow" | "green" | "blue" | "pink" | "red" | "purple"
 
 /**  Input for creating or editing a [`Quote`]. */
 export type QuoteInput = {
-	/**  Passage (required). */
+	/**  Legacy combined passage; used when language-specific text is absent. */
 	text: string,
+	/**  Arabic text, optional when English text is provided. */
+	text_ar: string | null,
+	/**  English text, optional when Arabic text is provided. */
+	text_en: string | null,
 	/**  The user's annotation. */
 	note: string | null,
 	/**  Page in the copy. */

@@ -442,6 +442,8 @@ CREATE TABLE quotes (
   book_id       TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   file_id       TEXT REFERENCES book_files(id) ON DELETE SET NULL,
   text          TEXT NOT NULL,
+  text_ar       TEXT,
+  text_en       TEXT,
   text_norm     TEXT NOT NULL,
   note          TEXT,
   page          INTEGER,
@@ -478,6 +480,9 @@ CREATE INDEX ix_files_book ON book_files(book_id);
 -- Same physical file attached twice is stored once (copy mode) …
 CREATE UNIQUE INDEX ux_files_sha_copy ON book_files(sha256) WHERE storage_mode = 'copy';
 ```
+
+`text` is the searchable combined passage (`text_ar`, then `text_en` when both are present). Older
+single-language quotes leave both language-specific columns null and continue to render from `text`.
 
 **Dedupe rule:** `sha256` is computed on ingest. In `copy` mode a unique partial index guarantees
 one stored blob; the row still points at it, so two books can share one file. In `reference` mode

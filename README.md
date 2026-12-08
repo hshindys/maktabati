@@ -15,7 +15,8 @@ In active development. Milestones `M0`–`M3` are complete: research and specs, 
 Existing library managers are either cloud services, or desktop apps that assume a Latin-first, single-script world. Maktabati is built the other way round:
 
 - **Arabic-first, not Arabic-compatible.** Arabic is the default locale, the default layout direction, and the default script. English is a first-class second locale. Switching is instant and live.
-- **Local-only by construction.** There is no network code path except the metadata lookup you explicitly trigger. The capability allowlist in [`src-tauri/capabilities/default.json`](src-tauri/capabilities/default.json) is short enough to read in one sitting.
+- **Local-only by construction.** The app's only direct network code path is the metadata lookup you explicitly trigger. Quote lookup opens Wikisource in your browser only when requested; no passage text is fetched into the app. The capability allowlist in [`src-tauri/capabilities/default.json`](src-tauri/capabilities/default.json) is short enough to read in one sitting.
+- **Bilingual quotes.** Store Arabic, English, or both for a quote. Optional online search opens the corresponding Wikisource site; verify a work is public domain before copying its text.
 - **A real rubric, not one number.** You rate a book on content depth, writing style, editing, print quality, translation, value for money, structure and references — the way a collector actually thinks. The rubric is user-editable.
 - **A book is a physical object.** Room, shelf and box are first-class fields, because "where is it?" is a question a personal library has to answer.
 

@@ -43,7 +43,8 @@ mod schema_conformance {
         let sql = crate::migrations::M0001_INIT.to_owned()
             + crate::migrations::M0002_BOOK_PUBLISHER
             + crate::migrations::M0003_COVER_SOURCES
-            + crate::migrations::M0004_SEARCH_INDEX;
+            + crate::migrations::M0004_SEARCH_INDEX
+            + crate::migrations::M0005_BILINGUAL_QUOTES;
 
         let check = |name: &str, values: &[&str]| {
             for v in values {

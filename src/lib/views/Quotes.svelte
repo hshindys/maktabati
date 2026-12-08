@@ -57,16 +57,19 @@
   // ── Edit + delete ─────────────────────────────────────────────────────────
 
   let editing = $state<Quote | null>(null);
+  let editingBookTitle = $state<string | null>(null);
   let editorOpen = $state(false);
 
   function openEditor(row: Quote): void {
     editing = row;
+    editingBookTitle = quotes.find((item) => item.quote.id === row.id)?.book_title ?? null;
     editorOpen = true;
   }
 
   /** Creating here: `editing = null` opens the form in create mode with the book picker. */
   function openCreate(): void {
     editing = null;
+    editingBookTitle = null;
     editorOpen = true;
   }
 
@@ -150,9 +153,22 @@
             <span class="flex items-start gap-[var(--sp-3)]">
               <span class="mt-1.5 size-3 shrink-0 rounded-full {COLOR_CLASS[row.quote.color]}" aria-hidden="true"></span>
               <span class="flex min-w-0 flex-1 flex-col gap-[var(--sp-2)]">
-                <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
-                  {row.quote.text}
-                </blockquote>
+                {#if row.quote.text_ar !== null || row.quote.text_en !== null}
+                  {#if row.quote.text_ar}
+                    <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                      {row.quote.text_ar}
+                    </blockquote>
+                  {/if}
+                  {#if row.quote.text_en}
+                    <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                      {row.quote.text_en}
+                    </blockquote>
+                  {/if}
+                {:else}
+                  <blockquote class="bidi-auto text-[var(--fs-base)] leading-relaxed text-ink-1" dir="auto">
+                    {row.quote.text}
+                  </blockquote>
+                {/if}
                 {#if row.quote.note !== null}
                   <p class="bidi-auto text-[var(--fs-sm)] text-ink-2" dir="auto">{row.quote.note}</p>
                 {/if}
@@ -212,6 +228,7 @@
 <QuoteEdit
   open={editorOpen}
   bookId={null}
+  bookTitle={editingBookTitle}
   quote={editing}
   onclose={() => (editorOpen = false)}
   onsaved={() => {

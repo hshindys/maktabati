@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { openUrl } from "@tauri-apps/plugin-opener";
+
   import Button from "../components/Button.svelte";
   import Field from "../components/Field.svelte";
   import Modal from "../components/Modal.svelte";
@@ -24,6 +26,8 @@
     open: boolean;
     /** The book a *new* quote goes on; unused when editing an existing one. */
     bookId?: string | null;
+    /** The book title for contextual online search. */
+    bookTitle?: string | null;
     /** The quote to edit, or `null` when creating. */
     quote?: Quote | null;
     onclose: () => void;
@@ -34,6 +38,7 @@
   let {
     open,
     bookId = null,
+    bookTitle = null,
     quote = null,
     onclose,
     onsaved,
@@ -45,6 +50,8 @@
   const COLORS: QuoteColor[] = ["yellow", "green", "blue", "pink", "red", "purple"];
 
   let text = $state("");
+  let textAr = $state("");
+  let textEn = $state("");
   let note = $state("");
   let page = $state("");
   let chapter = $state("");
@@ -76,6 +83,13 @@
   $effect(() => {
     if (!open) return;
     text = quote?.text ?? "";
+    const legacyIsArabic =
+      quote !== null &&
+      quote.text_ar === null &&
+      quote.text_en === null &&
+      /[\u0600-\u08ff]/u.test(quote.text);
+    textAr = quote?.text_ar ?? (legacyIsArabic ? text : "");
+    textEn = quote?.text_en ?? (quote !== null && !legacyIsArabic && quote.text_ar === null ? text : "");
     note = quote?.note ?? "";
     page = quote?.page === null || quote?.page === undefined ? "" : String(quote?.page);
     chapter = quote?.chapter ?? "";
@@ -128,6 +142,20 @@
     bookIndex = 0;
   }
 
+  async function searchWikisource(language: "ar" | "en"): Promise<void> {
+    const title = pickedBook?.title ?? bookTitle ?? "";
+    if (title.length === 0) return;
+    const passage = language === "ar" ? textAr.trim() : textEn.trim();
+    const query = [title, passage].filter(Boolean).join(" ");
+    const url = `https://${language}.wikisource.org/wiki/Special:Search?search=${encodeURIComponent(query)}`;
+    try {
+      await openUrl(url);
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      error = `${t("quote.lookup.failed")} ${detail}`;
+    }
+  }
+
   function onBookKeydown(e: KeyboardEvent): void {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (bookResults.length === 0) return;
@@ -153,7 +181,9 @@
 
   async function save(): Promise<void> {
     if (saving) return;
-    if (text.trim().length === 0) {
+    const arabicText = textAr.trim();
+    const englishText = textEn.trim();
+    if (arabicText.length === 0 && englishText.length === 0) {
       error = t("quote.error.emptyText");
       return;
     }
@@ -167,7 +197,9 @@
     saving = true;
     error = null;
     const input: QuoteInput = {
-      text: text.trim(),
+      text: [arabicText, englishText].filter(Boolean).join("\n\n"),
+      text_ar: arabicText || null,
+      text_en: englishText || null,
       note: note.trim().length === 0 ? null : note.trim(),
       page: parsePage(),
       chapter: chapter.trim().length === 0 ? null : chapter.trim(),
@@ -268,15 +300,42 @@
       </Field>
     {/if}
 
-    <Field label={t("quote.text")} for="quote-text" hint={t("quote.text.hint")}>
+    <p class="text-[var(--fs-sm)] text-ink-3" dir="auto">{t("quote.lookup.rights")}</p>
+
+    <Field label={t("quote.text.ar")} for="quote-text-ar" hint={t("quote.text.hint")}>
       <textarea
-        id="quote-text"
-        bind:value={text}
+        id="quote-text-ar"
+        bind:value={textAr}
         rows={4}
         maxlength={8000}
-        required
-        class="w-full resize-y rounded-[var(--r-md)] border border-border-2 bg-surface-1 px-[var(--sp-3)] py-[var(--sp-2)] text-[var(--fs-base)] text-ink-1 outline-none focus:border-accent"
+        dir="auto"
+        lang="ar"
+        class="bidi-auto w-full resize-y rounded-[var(--r-md)] border border-border-2 bg-surface-1 px-[var(--sp-3)] py-[var(--sp-2)] text-[var(--fs-base)] text-ink-1 outline-none focus:border-accent"
       ></textarea>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={(pickedBook?.title ?? bookTitle ?? "").length === 0}
+        onclick={() => void searchWikisource("ar")}
+      >{t("quote.lookup.ar")}</Button>
+    </Field>
+
+    <Field label={t("quote.text.en")} for="quote-text-en" hint={t("quote.text.hint")}>
+      <textarea
+        id="quote-text-en"
+        bind:value={textEn}
+        rows={4}
+        maxlength={8000}
+        dir="auto"
+        lang="en"
+        class="bidi-auto w-full resize-y rounded-[var(--r-md)] border border-border-2 bg-surface-1 px-[var(--sp-3)] py-[var(--sp-2)] text-[var(--fs-base)] text-ink-1 outline-none focus:border-accent"
+      ></textarea>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={(pickedBook?.title ?? bookTitle ?? "").length === 0}
+        onclick={() => void searchWikisource("en")}
+      >{t("quote.lookup.en")}</Button>
     </Field>
 
     <div class="grid grid-cols-1 gap-[var(--sp-4)] sm:grid-cols-3">

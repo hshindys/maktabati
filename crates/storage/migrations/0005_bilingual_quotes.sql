@@ -1,0 +1,2 @@
+ALTER TABLE quotes ADD COLUMN text_ar TEXT;
+ALTER TABLE quotes ADD COLUMN text_en TEXT;
