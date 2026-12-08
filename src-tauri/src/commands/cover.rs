@@ -92,8 +92,6 @@ pub async fn cover_url(state: State<'_, AppState>, book_id: String) -> CmdResult
 const OPENLIBRARY_BASE: &str = "https://covers.openlibrary.org";
 /// Base URL for the Open Library search API; overridden with wiremock in tests.
 const OPENLIBRARY_API_BASE: &str = "https://openlibrary.org";
-/// Base URL for the Google Books API host; overridden with wiremock in tests.
-const GOOGLEBOOKS_BASE: &str = "https://www.googleapis.com";
 /// Base URL for Amazon's ISBN-keyed product-image host; overridden with wiremock in tests.
 const AMAZON_BASE: &str = "https://images-na.ssl-images-amazon.com";
 /// Base URL for the Internet Archive; overridden with wiremock in tests.
@@ -105,15 +103,6 @@ pub(crate) fn client() -> Option<reqwest::Client> {
         .timeout(Duration::from_secs(15))
         .build()
         .ok()
-}
-
-/// Optional Google Books API key from the environment. Without one the
-/// unauthenticated quota (shared per-IP) 429s quickly; a personal key
-/// raises it for this user with no code change.
-fn google_books_key() -> Option<String> {
-    std::env::var("GOOGLE_BOOKS_API_KEY")
-        .ok()
-        .filter(|k| !k.is_empty())
 }
 
 fn cover_network(detail: String) -> AppErrorDto {
@@ -196,7 +185,7 @@ pub(crate) async fn grab_openlibrary_isbn(
 /// numeric `cover_i`, from which the covers host serves the largest image through
 /// the same magic-byte download as the ISBN path.
 ///
-/// The search API is treated tolerantly, like Google Books: a non-200 answer is a
+/// The search API is treated tolerantly: a non-200 answer is a
 /// miss rather than an outage, because the index errors verbosely on odd titles.
 ///
 /// # Errors
@@ -611,75 +600,10 @@ async fn download_internetarchive_item_image(
     Ok(image_ext_from(&bytes).map(|ext| (bytes.to_vec(), ext)))
 }
 
-/// Download a Google Books cover for `isbn` digits: one `volumes?q=isbn:` lookup for a
-/// thumbnail URL, then the thumbnail itself.
-///
-/// This is the fallback for books Open Library has never heard of — small Arab-market
-/// press runs mostly live here — so it never runs when Open Library already found one.
-/// It is written to tolerate the API's quirks (absent `imageLinks` blocks, `zoom`
-/// levels pinned at 1).
-///
-/// # Errors
-///
-/// [`AppErrorDto`](crate::error::AppErrorDto) with `cover.network` on request failure,
-/// or a body that is not JSON. A lookup that answers but has no thumbnail is `Ok(None)`.
-pub(crate) async fn grab_googlebooks_isbn(
-    client: &reqwest::Client,
-    base_url: &str,
-    isbn: &str,
-) -> Result<Option<CoverHit>, AppErrorDto> {
-    let mut request = client
-        .get(format!("{base_url}/books/v1/volumes"))
-        .query(&[("q", format!("isbn:{isbn}"))]);
-    if let Some(key) = google_books_key() {
-        request = request.query(&[("key", key)]);
-    }
-    let response = match request.send().await
-    {
-        Ok(r) => r,
-        Err(e) => return Err(cover_network(format!("Google Books lookup failed: {e}"))),
-    };
-    // The volumes API errors with a non-200 body that is still JSON; anything other
-    // than a clean 200 is a miss to us, not a crash.
-    if response.status() != reqwest::StatusCode::OK {
-        return Ok(None);
-    }
-    let payload: serde_json::Value = match response.json().await {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(cover_network(format!(
-                "Google Books body was not JSON: {e}"
-            )))
-        }
-    };
-    let Some(thumbnail) = payload
-        .pointer("/items/0/volumeInfo/imageLinks/thumbnail")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
-        return Ok(None);
-    };
-    // Thumbnails come pinned at `zoom=1` (~128px); bump to `zoom=2` for something
-    // readable on a book page. The scheme stays whatever the provider returned — the
-    // bytes are downloaded here in the backend and stored, so no policy is needed.
-    let image_url = thumbnail.replace("zoom=1", "zoom=2");
-    let image = match client.get(&image_url).send().await {
-        Ok(r) => r,
-        Err(e) => return Err(cover_network(format!("cover image request failed: {e}"))),
-    };
-    if image.status() != reqwest::StatusCode::OK {
-        return Ok(None);
-    }
-    let bytes = match image.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(cover_network(format!("cover image body failed: {e}"))),
-    };
-    Ok(image_ext_from(&bytes).map(|ext| (bytes.to_vec(), ext)))
-}
 
-/// Try the four providers, in the order the library trusts: Open Library covers first
-/// (canonical `-L` covers), then the Google Books directory, then Amazon's ISBN-keyed
-/// product-image host, then the Internet Archive's scans. A provider **error** still stops
+/// Try the three providers, in the order the library trusts: Open Library covers first
+/// (canonical `-L` covers), then Amazon's ISBN-keyed product-image host, then the
+/// Internet Archive's scans. A provider **error** still stops
 /// the chain — silently continuing after a network failure would turn every outage into
 /// "no cover found".
 ///
@@ -691,7 +615,6 @@ pub(crate) async fn grab_googlebooks_isbn(
 pub(crate) async fn grab_cover(
     client: &reqwest::Client,
     ol_base: &str,
-    googlebooks_base: &str,
     amazon_base: &str,
     archive_base: &str,
     candidates: &[String],
@@ -705,15 +628,6 @@ pub(crate) async fn grab_cover(
                 bytes,
                 ext,
                 maktabati_domain::CoverSource::OpenLibrary,
-            )));
-        }
-    }
-    for digits in candidates {
-        if let Some((bytes, ext)) = grab_googlebooks_isbn(client, googlebooks_base, digits).await? {
-            return Ok(Some((
-                bytes,
-                ext,
-                maktabati_domain::CoverSource::GoogleBooks,
             )));
         }
     }
@@ -737,80 +651,6 @@ pub(crate) async fn grab_cover(
     Ok(None)
 }
 
-/// Find a cover by title (+ optional author hint) through the Google Books volumes API —
-/// the **second** link of the title-search chain, and the one that usually answers for
-/// Arabic titles: Open Library's index is thin for Arabic-market editions, while Google
-/// Books carries most of them.
-///
-/// `q` gets the narrowing `intitle:` / `inauthor:` operators — unlike the ISBN path,
-/// this is relevance-ranked and the first item wins. The thumbnail arrives pinned at
-/// `zoom=1` (~128 px), so it is bumped to `zoom=2` before downloading, as the ISBN
-/// path does.
-///
-/// # Errors
-///
-/// [`AppErrorDto`](crate::error::AppErrorDto) with `cover.network` on transport failure
-/// or a body that is not JSON. A non-200 lookup, an empty result, or a hit without
-/// imageLinks is a miss (`Ok(None)`), never a crash.
-pub(crate) async fn grab_googlebooks_search(
-    client: &reqwest::Client,
-    base_url: &str,
-    title: &str,
-    author: Option<&str>,
-) -> Result<Option<CoverHit>, AppErrorDto> {
-    let title = title.trim();
-    if title.is_empty() {
-        return Ok(None); // nothing to search with
-    }
-    // `intitle:`/`inauthor:` are the API's phrase operators; a bare `q` would OR the
-    // words across titles, which matches much too loosely for a cover.
-    let mut query = format!("intitle:{}", quote_term(title));
-    if let Some(author) = author.filter(|name| !name.trim().is_empty()) {
-        query.push_str(&format!(" inauthor:{}", quote_term(author.trim())));
-    }
-    let mut request = client
-        .get(format!("{base_url}/books/v1/volumes"))
-        .query(&[("q", query)]);
-    if let Some(key) = google_books_key() {
-        request = request.query(&[("key", key)]);
-    }
-    let response = match request.send().await
-    {
-        Ok(r) => r,
-        Err(e) => return Err(cover_network(format!("Google Books search failed: {e}"))),
-    };
-    if response.status() != reqwest::StatusCode::OK {
-        return Ok(None);
-    }
-    let payload: serde_json::Value = match response.json().await {
-        Ok(v) => v,
-        Err(e) => {
-            return Err(cover_network(format!(
-                "Google Books body was not JSON: {e}"
-            )))
-        }
-    };
-    let Some(thumbnail) = payload
-        .pointer("/items/0/volumeInfo/imageLinks/thumbnail")
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-    else {
-        return Ok(None);
-    };
-    let image_url = thumbnail.replace("zoom=1", "zoom=2");
-    let image = match client.get(&image_url).send().await {
-        Ok(r) => r,
-        Err(e) => return Err(cover_network(format!("cover image request failed: {e}"))),
-    };
-    if image.status() != reqwest::StatusCode::OK {
-        return Ok(None);
-    }
-    let bytes = match image.bytes().await {
-        Ok(b) => b,
-        Err(e) => return Err(cover_network(format!("cover image body failed: {e}"))),
-    };
-    Ok(image_ext_from(&bytes).map(|ext| (bytes.to_vec(), ext)))
-}
 
 /// Wrap a search term in ASCII double quotes; embedded quotes are impossible in real
 /// titles hitting this path, and the operator syntax wants the phrase quoted whole.
@@ -819,8 +659,7 @@ fn quote_term(term: &str) -> String {
 }
 
 /// The title-search chain for books no ISBN answers for: Open Library's search index
-/// (canonical `-L` covers), then Google Books' volumes search — the usual answer for
-/// small-run Arabic editions — and finally the Internet Archive's scanned shelf.
+/// (canonical `-L` covers), then the Internet Archive's scanned shelf.
 ///
 /// Author hint management: each provider is tried once **with** the author hint and,
 /// on a miss, once without it — Arabic author names arrive transliterated any number of
@@ -830,7 +669,6 @@ pub(crate) async fn grab_search_cover(
     client: &reqwest::Client,
     ol_api_base: &str,
     ol_covers_base: &str,
-    googlebooks_base: &str,
     archive_base: &str,
     title: &str,
     author: Option<&str>,
@@ -850,15 +688,6 @@ pub(crate) async fn grab_search_cover(
                 bytes,
                 ext,
                 maktabati_domain::CoverSource::OpenLibrary,
-            )));
-        }
-        if let Some((bytes, ext)) =
-            grab_googlebooks_search(client, googlebooks_base, title, with_author).await?
-        {
-            return Ok(Some((
-                bytes,
-                ext,
-                maktabati_domain::CoverSource::GoogleBooks,
             )));
         }
         if let Some((bytes, ext)) = grab_internetarchive_search(
@@ -945,7 +774,6 @@ async fn grab_book_cover(
         title,
         OPENLIBRARY_BASE,
         OPENLIBRARY_API_BASE,
-        GOOGLEBOOKS_BASE,
         AMAZON_BASE,
         ARCHIVE_BASE,
         true,
@@ -960,7 +788,6 @@ async fn grab_book_cover_at(
     title: &str,
     ol_covers_base: &str,
     ol_api_base: &str,
-    googlebooks_base: &str,
     amazon_base: &str,
     archive_base: &str,
     allow_ia_item_image: bool,
@@ -970,7 +797,6 @@ async fn grab_book_cover_at(
             let hit = grab_cover(
                 client,
                 ol_covers_base,
-                googlebooks_base,
                 amazon_base,
                 archive_base,
                 &candidates,
@@ -986,7 +812,6 @@ async fn grab_book_cover_at(
                         client,
                         ol_api_base,
                         ol_covers_base,
-                        googlebooks_base,
                         archive_base,
                         title,
                         author.as_deref(),
@@ -1001,7 +826,6 @@ async fn grab_book_cover_at(
                 client,
                 ol_api_base,
                 ol_covers_base,
-                googlebooks_base,
                 archive_base,
                 title,
                 author.as_deref(),
@@ -1014,15 +838,15 @@ async fn grab_book_cover_at(
 
 /// Fetch a cover for a book from the internet and install it as the book's cover.
 ///
-/// Chains: an ISBN-bearing book goes Open Library covers → Google Books volumes →
-/// Amazon's product images → the Internet Archive's scans, each provider asked for every
+/// Chains: an ISBN-bearing book goes Open Library covers → Amazon's product images →
+/// the Internet Archive's scans, each provider asked for every
 /// ISBN form the row carries; a book without a usable ISBN first goes through Open
-/// Library's title search, then Google Books' title search, then the Internet Archive's —
+/// Library's title search, then the Internet Archive's —
 /// the usual answers for small-run Arabic editions the canonical indexes never heard of.
 ///
 /// The image is validated by magic numbers, saved as `covers/<book_id>.<ext>` exactly
 /// like a picked cover (old bytes replaced, library-owned copy), and its provenance is
-/// recorded ([`CoverSource::OpenLibrary`], [`CoverSource::GoogleBooks`],
+/// recorded ([`CoverSource::OpenLibrary`],
 /// [`CoverSource::Amazon`] or [`CoverSource::InternetArchive`]) so the settings disk
 /// report stays honest about where each cover came from.
 ///
@@ -1110,10 +934,10 @@ pub struct CoverBulkReport {
 /// Fetch covers for **every** book that is missing one.
 ///
 /// One politeness-paced pass over the whole queue (oldest book first, stable order):
-/// ISBN-bearing books go Open Library covers -> Google Books volumes -> Amazon product
+/// ISBN-bearing books go Open Library covers -> Amazon product
 /// images -> Internet Archive scans, each provider asked for every ISBN form the row
 /// carries; the rest — no ISBN, or only junk in the ISBN field — go through the title
-/// searches (Open Library, then Google Books, then the Internet Archive), the first
+/// searches (Open Library, then the Internet Archive), the first
 /// credited author narrowing them. This is exactly per-book `cover_fetch`'s
 /// chain, reused so the bulk path cannot drift from the single-book path its tests pin.
 /// A book that already has a cover (a manual pick, a previous pass) is never touched,
@@ -1313,7 +1137,6 @@ pub async fn cover_refresh_archive(
                 &book.title,
                 OPENLIBRARY_BASE,
                 OPENLIBRARY_API_BASE,
-                GOOGLEBOOKS_BASE,
                 AMAZON_BASE,
                 ARCHIVE_BASE,
                 false,
@@ -1410,11 +1233,11 @@ pub async fn cover_refresh_archive(
 #[cfg(test)]
 mod tests {
     use super::{
-        grab_amazon_isbn, grab_cover, grab_googlebooks_isbn, grab_googlebooks_search,
+        grab_amazon_isbn, grab_cover,
         grab_internetarchive_isbn, grab_internetarchive_search, grab_openlibrary_isbn,
         grab_openlibrary_search, grab_search_cover, image_dims, image_ext_from, isbn13_to_isbn10,
         grab_book_cover_at, isbn_candidates, quote_term, CoverLookup, AMAZON_BASE, ARCHIVE_BASE,
-        GOOGLEBOOKS_BASE, OPENLIBRARY_API_BASE, OPENLIBRARY_BASE,
+        OPENLIBRARY_API_BASE, OPENLIBRARY_BASE,
     };
     use crate::error::AppErrorDto;
     use maktabati_domain::CoverSource;
@@ -1456,12 +1279,11 @@ mod tests {
     async fn grab_cover_at(
         client: &reqwest::Client,
         ol: &str,
-        gg: &str,
         amazon: &str,
         archive: &str,
         candidates: &[String],
     ) -> Result<Option<(Vec<u8>, &'static str, CoverSource)>, AppErrorDto> {
-        grab_cover(client, ol, gg, amazon, archive, candidates, true).await
+        grab_cover(client, ol, amazon, archive, candidates, true).await
     }
 
     #[test]
@@ -1587,84 +1409,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn googlebooks_lookup_follows_the_thumbnail_url() {
-        let api = MockServer::start().await;
-        let files = MockServer::start().await;
-        let client = reqwest::Client::new();
 
-        // The volumes API returns an absolute thumbnail URL on a *second* host; the
-        // client must follow it there. It arrives pinned at `zoom=1`, so the command
-        // should bump it to `zoom=2` before fetching.
-        let thumbnail = format!("{}/books/content?id=x&img=1&zoom=1", files.uri());
-        api.register(
-            Mock::given(method("GET"))
-                .and(query_param("q", "isbn:9780328721410"))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "items": [{
-                        "volumeInfo": { "imageLinks": { "thumbnail": thumbnail } }
-                    }]
-                }))),
-        )
-        .await;
-        files
-            .register(
-                Mock::given(method("GET"))
-                    .and(path("/books/content"))
-                    .and(query_param("zoom", "2"))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)),
-            )
-            .await;
-        let hit = grab_googlebooks_isbn(&client, &api.uri(), "9780328721410")
-            .await
-            .unwrap()
-            .expect("cover hit");
-        assert_eq!(hit.1, "png");
-        assert_eq!(hit.0, PNG);
-    }
-
-    #[tokio::test]
-    async fn googlebooks_tolerates_quirk() {
-        let api = MockServer::start().await;
-        let client = reqwest::Client::new();
-
-        // No items at all (unknown ISBN): a miss.
-        api.register(Mock::given(method("GET")).respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
-        ))
-        .await;
-        assert!(grab_googlebooks_isbn(&client, &api.uri(), "9780000000002")
-            .await
-            .unwrap()
-            .is_none());
-
-        // An item with no imageLinks block (Google is happy to omit it): a miss.
-        api.register(
-            Mock::given(method("GET")).respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"items": [{"volumeInfo": {"title": "x"}}]})),
-            ),
-        )
-        .await;
-        assert!(grab_googlebooks_isbn(&client, &api.uri(), "9780000000003")
-            .await
-            .unwrap()
-            .is_none());
-
-        // A 400 (the volumes API errors verbosely but is still JSON): a miss, not a
-        // crash — the command treats "no cover" as the answer.
-        api.register(
-            Mock::given(method("GET")).respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(serde_json::json!({"error": {"message": "bad"}})),
-            ),
-        )
-        .await;
-        assert!(grab_googlebooks_isbn(&client, &api.uri(), "9780000000004")
-            .await
-            .unwrap()
-            .is_none());
-    }
 
     #[tokio::test]
     async fn accepts_a_portrait_image_and_rejects_the_amazon_placeholder() {
@@ -1896,17 +1641,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn chain_picks_openlibrary_first_then_google() {
+    async fn chain_picks_openlibrary_first_then_amazon() {
         let ol = MockServer::start().await;
-        let gg = MockServer::start().await;
         let amazon = MockServer::start().await;
         let archive = MockServer::start().await;
         let client = reqwest::Client::new();
         // Candidate ISBN forms, exactly as `isbn_candidates` produces them.
         let candidates = ["9781111000009".to_owned(), "1111000001".to_owned()];
 
-        // Open Library has it: the other three providers are never consulted. The 10-digit
-        // twin is served by the same covers host, so register both candidates' misses.
+        // Open Library has it: the other providers are never consulted.
         ol.register(
             Mock::given(method("GET"))
                 .and(path("/b/isbn/9781111000009-L.jpg"))
@@ -1916,7 +1659,6 @@ mod tests {
         let (bytes, ext, source) = grab_cover_at(
             &client,
             &ol.uri(),
-            &gg.uri(),
             &amazon.uri(),
             &archive.uri(),
             &candidates,
@@ -1928,10 +1670,7 @@ mod tests {
         assert_eq!(source, CoverSource::OpenLibrary);
         assert_eq!(bytes, JPEG);
 
-        // A different book, whose every ISBN form misses on all four providers: the
-        // chain's honest answer is no cover — and no provider along the way may turn
-        // that into an error. (Distinct ISBNs so these 404 mocks never overlap the
-        // JPEG hit mock above.)
+        // Open Library misses both forms: Amazon's portrait image answers.
         let missing = ["9780222000110".to_owned(), "0222000111".to_owned()];
         for digits in &missing {
             ol.register(
@@ -1941,121 +1680,35 @@ mod tests {
             )
             .await;
         }
-        gg.register(Mock::given(method("GET")).respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
-        ))
-        .await;
+        let portrait = jpeg_with_dims(300, 450);
         amazon
-            .register(Mock::given(method("GET")).respond_with(ResponseTemplate::new(404)))
+            .register(
+                Mock::given(method("GET"))
+                    .and(path("/images/P/0222000111.01.LZZZZZZZ.jpg"))
+                    .respond_with(ResponseTemplate::new(200).set_body_bytes(portrait.clone())),
+            )
             .await;
-        archive
-            .register(Mock::given(method("GET")).respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "response": { "numFound": 0, "docs": [] }
-                })),
-            ))
-            .await;
-        assert!(grab_cover_at(
+        let (bytes, ext, source) = grab_cover_at(
             &client,
             &ol.uri(),
-            &gg.uri(),
             &amazon.uri(),
             &archive.uri(),
-            &missing
+            &missing,
         )
         .await
         .unwrap()
-        .is_none());
+        .expect("amazon hit");
+        assert_eq!(ext, "jpg");
+        assert_eq!(source, CoverSource::Amazon);
+        assert_eq!(bytes, portrait);
     }
 
-    #[tokio::test]
-    async fn googlebooks_search_follows_the_thumbnail_and_bumps_zoom() {
-        let api = MockServer::start().await;
-        let files = MockServer::start().await;
-        let client = reqwest::Client::new();
 
-        let thumbnail = format!("{}/books/content?id=y&img=1&zoom=1", files.uri());
-        api.register(
-            Mock::given(method("GET"))
-                .and(query_param("q", "intitle:\"سؤال\" inauthor:\"كاتب\""))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "items": [{
-                        "volumeInfo": { "imageLinks": { "thumbnail": thumbnail } }
-                    }]
-                }))),
-        )
-        .await;
-        files
-            .register(
-                Mock::given(method("GET"))
-                    .and(path("/books/content"))
-                    .and(query_param("zoom", "2"))
-                    .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG)),
-            )
-            .await;
-        let hit = grab_googlebooks_search(&client, &api.uri(), "سؤال", Some("كاتب"))
-            .await
-            .unwrap()
-            .expect("cover hit");
-        assert_eq!(hit.1, "png");
-        assert_eq!(hit.0, PNG);
-    }
 
     #[tokio::test]
-    async fn googlebooks_search_misses_are_none_not_errors() {
-        let api = MockServer::start().await;
-        let client = reqwest::Client::new();
-
-        // No items at all: a miss.
-        api.register(Mock::given(method("GET")).respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "items": [] })),
-        ))
-        .await;
-        assert!(grab_googlebooks_search(&client, &api.uri(), "مفقود", None)
-            .await
-            .unwrap()
-            .is_none());
-
-        // A hit with no imageLinks block: a miss.
-        api.register(
-            Mock::given(method("GET")).respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({"items": [{"volumeInfo": {"title": "x"}}]})),
-            ),
-        )
-        .await;
-        assert!(
-            grab_googlebooks_search(&client, &api.uri(), "بلا صورة", None)
-                .await
-                .unwrap()
-                .is_none()
-        );
-
-        // A non-200 lookup: a miss, not a crash — like the ISBN path.
-        api.register(
-            Mock::given(method("GET")).respond_with(
-                ResponseTemplate::new(400)
-                    .set_body_json(serde_json::json!({"error": {"message": "bad"}})),
-            ),
-        )
-        .await;
-        assert!(grab_googlebooks_search(&client, &api.uri(), "خاطئ", None)
-            .await
-            .unwrap()
-            .is_none());
-
-        // A blank title has nothing to search with: a miss without a request.
-        assert!(grab_googlebooks_search(&client, &api.uri(), "   ", None)
-            .await
-            .unwrap()
-            .is_none());
-    }
-
-    #[tokio::test]
-    async fn search_chain_picks_openlibrary_then_google_then_archive() {
+    async fn search_chain_picks_openlibrary_then_archive() {
         let ol_api = MockServer::start().await;
         let ol_covers = MockServer::start().await;
-        let gg = MockServer::start().await;
         let archive = MockServer::start().await;
         let client = reqwest::Client::new();
 
@@ -2081,7 +1734,6 @@ mod tests {
             &client,
             &ol_api.uri(),
             &ol_covers.uri(),
-            &gg.uri(),
             &archive.uri(),
             "شرق",
             None,
@@ -2105,10 +1757,6 @@ mod tests {
                     }))),
             )
             .await;
-        gg.register(Mock::given(method("GET")).respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
-        ))
-        .await;
         archive
             .register(
                 Mock::given(method("GET"))
@@ -2132,7 +1780,6 @@ mod tests {
             &client,
             &ol_api.uri(),
             &ol_covers.uri(),
-            &gg.uri(),
             &archive.uri(),
             "غريب",
             None,
@@ -2191,7 +1838,6 @@ mod tests {
     async fn search_chain_retries_title_only_after_an_author_narrowed_miss() {
         let ol_api = MockServer::start().await;
         let ol_covers = MockServer::start().await;
-        let gg = MockServer::start().await;
         let archive = MockServer::start().await;
         let client = reqwest::Client::new();
 
@@ -2229,7 +1875,6 @@ mod tests {
             &client,
             &ol_api.uri(),
             &ol_covers.uri(),
-            &gg.uri(),
             &archive.uri(),
             "سؤال",
             Some("كاتب"),
@@ -2277,7 +1922,7 @@ mod tests {
                 .is_none()
         );
 
-        // A 500 from the search API: treated like Google Books — a miss, not a crash.
+        // A 500 from the search API: treated like a miss, not a crash.
         api.register(
             Mock::given(method("GET"))
                 .and(query_param("title", "انكسر الخادم"))
@@ -2329,7 +1974,6 @@ mod tests {
     fn provider_bases_are_what_the_docs_claim() {
         assert_eq!(OPENLIBRARY_BASE, "https://covers.openlibrary.org");
         assert_eq!(OPENLIBRARY_API_BASE, "https://openlibrary.org");
-        assert_eq!(GOOGLEBOOKS_BASE, "https://www.googleapis.com");
         assert_eq!(AMAZON_BASE, "https://images-na.ssl-images-amazon.com");
         assert_eq!(ARCHIVE_BASE, "https://archive.org");
     }
@@ -2346,11 +1990,10 @@ mod tests {
     async fn isbn_miss_falls_through_to_title_search() {
         let ol = MockServer::start().await;
         let ol_api = MockServer::start().await;
-        let gg = MockServer::start().await;
         let amazon = MockServer::start().await;
         let archive = MockServer::start().await;
         let client = reqwest::Client::new();
-        // ISBN chain: Open Library 404s both forms, Google volumes empty,
+        // ISBN chain misses everywhere,
         // Amazon 404, Internet Archive search empty.
         for digits in ["9781111000009", "1111000001"] {
             ol.register(
@@ -2360,10 +2003,6 @@ mod tests {
             )
             .await;
         }
-        gg.register(Mock::given(method("GET")).respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"items": []})),
-        ))
-        .await;
         amazon
             .register(Mock::given(method("GET")).respond_with(ResponseTemplate::new(404)))
             .await;
@@ -2399,7 +2038,6 @@ mod tests {
             "عنوان تجريبي",
             &ol.uri(),
             &ol_api.uri(),
-            &gg.uri(),
             &amazon.uri(),
             &archive.uri(),
             true,
